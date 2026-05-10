@@ -6,9 +6,10 @@ import twodimensionaldiffractionproblem 1.0
 
 ApplicationWindow {
     visible: true
-    width: 1000
+    width: 1280
     height: 800
     title: "2D Diffraction Problem"
+    color: "#ffffff"
 
     DiffractionSolver {
         id: solver
@@ -31,21 +32,39 @@ ApplicationWindow {
     header: ToolBar {
         RowLayout {
             anchors.fill: parent
+            spacing: 5
+
             ToolButton {
-                text: "Запустить расчет"
-                onClicked: solver.calculateAsync()
+                text: solver.isCalculating ? "Остановить" : "Запуск расчета"
+                onClicked: if (!solver.isCalculating) solver.calculateAsync()
+                enabled: !solver.isCalculating // Assuming no cancel for now, just disabled during calc
+            }
+
+            ToolSeparator {}
+
+            ToolButton {
+                text: "Геометрия и сетка"
+                onClicked: {
+                    paramsDialog.currentIndex = 0;
+                    paramsDialog.show()
+                }
                 enabled: !solver.isCalculating
             }
+
             ToolButton {
-                text: "Настройки параметров"
-                onClicked: paramsDialog.show()
+                text: "Среда и физика"
+                onClicked: {
+                    paramsDialog.currentIndex = 1;
+                    paramsDialog.show()
+                }
                 enabled: !solver.isCalculating
             }
+
             Item { Layout.fillWidth: true }
             Label {
                 text: solver.isCalculating ? "Вычисление..." : "Готово"
                 Layout.rightMargin: 10
-                color: solver.isCalculating ? "orange" : "lightgreen"
+                color: solver.isCalculating ? "#d32f2f" : "#2e7d32"
                 font.bold: true
             }
         }
@@ -154,47 +173,52 @@ ApplicationWindow {
         }
     }
 
-    GridLayout {
+    Rectangle {
         anchors.fill: parent
-        anchors.margins: 15
-        columns: 2
-        columnSpacing: 15
-        rowSpacing: 15
+        color: "#f8f9fa"
 
-        ChartWithAxes {
-            title: "Модуль поля |u|"
-            imageSource: "image://heatmap/field?t=0"
-            id: fieldImage
-            unit: "[В/м]"
-            minValue: solver.minField
-            maxValue: solver.maxField
-        }
+        GridLayout {
+            anchors.fill: parent
+            anchors.margins: 15
+            columns: 2
+            columnSpacing: 15
+            rowSpacing: 15
 
-        ChartWithAxes {
-            title: "Плотность энергии w(x,y)"
-            imageSource: "image://heatmap/energy?t=0"
-            id: energyImage
-            unit: "[Дж/м³]"
-            minValue: solver.minEnergy
-            maxValue: solver.maxEnergy
-        }
+            ChartWithAxes {
+                title: "Модуль поля |u|"
+                imageSource: "image://heatmap/field?t=0"
+                id: fieldImage
+                unit: "[В/м]"
+                minValue: solver.minField
+                maxValue: solver.maxField
+            }
 
-        ChartWithAxes {
-            title: solver.absorptionTitle
-            imageSource: "image://heatmap/absorption?t=0"
-            id: absImage
-            unit: (solver.shapeType === 0 && solver.kFunction === 0 && solver.sigma === 0.0) ? "[В/м]" : "[Вт/м³]"
-            minValue: solver.minAbsorption
-            maxValue: solver.maxAbsorption
-        }
+            ChartWithAxes {
+                title: "Плотность энергии w(x,y)"
+                imageSource: "image://heatmap/energy?t=0"
+                id: energyImage
+                unit: "[Дж/м³]"
+                minValue: solver.minEnergy
+                maxValue: solver.maxEnergy
+            }
 
-        ChartWithAxes {
-            title: solver.profileTitle
-            imageSource: "image://heatmap/profile?t=0"
-            id: profImage
-            unit: (solver.shapeType === 0 && solver.kFunction === 0) ? "[В/м]" : "[-]"
-            minValue: solver.minProfile
-            maxValue: solver.maxProfile
+            ChartWithAxes {
+                title: solver.absorptionTitle
+                imageSource: "image://heatmap/absorption?t=0"
+                id: absImage
+                unit: (solver.shapeType === 0 && solver.kFunction === 0 && solver.sigma === 0.0) ? "[В/м]" : "[Вт/м³]"
+                minValue: solver.minAbsorption
+                maxValue: solver.maxAbsorption
+            }
+
+            ChartWithAxes {
+                title: solver.profileTitle
+                imageSource: "image://heatmap/profile?t=0"
+                id: profImage
+                unit: (solver.shapeType === 0 && solver.kFunction === 0) ? "[В/м]" : "[-]"
+                minValue: solver.minProfile
+                maxValue: solver.maxProfile
+            }
         }
     }
 
