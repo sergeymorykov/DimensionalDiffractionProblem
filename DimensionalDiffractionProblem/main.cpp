@@ -1,5 +1,12 @@
-#include <QGuiApplication>
+#include <QApplication>
 #include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QtQml/qqml.h>
+
+#include "OneDim/DiffractionSolver.h"
+#include "TwoDim/TwoDimensionalDiffractionSolver.h"
+#include "TwoDim/HeatmapImageProvider.h"
 
 int main(int argc, char *argv[])
 {
@@ -7,9 +14,15 @@ int main(int argc, char *argv[])
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
 #endif
 
-    QGuiApplication app(argc, argv);
+    QQuickStyle::setStyle("Material");
+    QApplication app(argc, argv);
+
+    qmlRegisterType<DiffractionSolver>("OneDimensionalDiffractionProblem", 1, 0, "DiffractionSolver");
+    qmlRegisterType<TwoDimensionalDiffractionSolver>("twodimensionaldiffractionproblem", 1, 0, "DiffractionSolver");
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QLatin1String("heatmap"), new HeatmapImageProvider());
+
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/dimensionaldiffractionproblem/main.qml")));
     if (engine.rootObjects().isEmpty())
         return -1;
