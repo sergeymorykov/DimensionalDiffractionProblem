@@ -8,6 +8,7 @@ import OneDimensionalDiffractionProblem 1.0
 ApplicationWindow {
     id: mainWindow
     visible: true
+    visibility: Window.Maximized
     width: 1280
     height: 800
     title: "One-Dimensional Diffraction Problem"
@@ -15,8 +16,6 @@ ApplicationWindow {
 
     DiffractionSolver {
         id: solver
-        displayMode: displayModeCombo.currentIndex
-        displayModeW: displayModeWCombo.currentIndex
     }
 
     OneDimParametersDialog {
@@ -28,6 +27,42 @@ ApplicationWindow {
             axisXEnergy.min = solver.boundLeft
             axisXEnergy.max = solver.boundRight
             solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK)
+        }
+    }
+
+    Dialog {
+        id: errorsDialog
+        title: "Анализ погрешностей"
+        standardButtons: Dialog.Close
+        x: Math.round((mainWindow.width - width) / 2)
+        y: Math.round((mainWindow.height - height) / 2)
+        width: 400
+        
+        ColumnLayout {
+            spacing: 10
+            anchors.fill: parent
+            
+            Label { text: "Ошибки (численное vs аналитическое решение):"; font.bold: true }
+            
+            GridLayout {
+                columns: 2
+                columnSpacing: 15
+                rowSpacing: 5
+                
+                Label { text: "Макс. ошибка |u(x)|:" }
+                Label { text: solver.maxErrorU.toExponential(4); color: "#d32f2f" }
+                
+                Label { text: "Ср. ошибка |u(x)|:" }
+                Label { text: solver.averageErrorU.toExponential(4); color: "#d32f2f" }
+                
+                Label { text: "Макс. ошибка w(x):" }
+                Label { text: solver.maxErrorW.toExponential(4); color: "#d32f2f" }
+                
+                Label { text: "Ср. ошибка w(x):" }
+                Label { text: solver.averageErrorW.toExponential(4); color: "#d32f2f" }
+            }
+            
+            Item { Layout.fillHeight: true }
         }
     }
 
@@ -66,35 +101,62 @@ ApplicationWindow {
             }
             
             ToolSeparator {}
-            
-            Label { text: "Отображение поля:" }
-            ComboBox {
-                id: displayModeCombo
-                model: ["Модуль |u(x)|", "Дейст. часть Re(u)", "Мнимая часть Im(u)"]
-                onCurrentIndexChanged: {
-                    if (typeof solver !== "undefined" && typeof seriesNumU !== "undefined") {
-                        solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK)
+
+            ToolButton {
+                text: "Настройки отображения ▼"
+                onClicked: displayMenu.open()
+                Menu {
+                    id: displayMenu
+                    y: parent.height
+                    width: 260
+                    
+                    Menu {
+                        title: "Поле u(x)"
+                        width: 250
+                        MenuItem { 
+                            text: "Модуль |u(x)|"; checkable: true; checked: solver.displayMode === 0
+                            onTriggered: { solver.displayMode = 0; solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK) }
+                        }
+                        MenuItem { 
+                            text: "Дейст. часть Re(u)"; checkable: true; checked: solver.displayMode === 1
+                            onTriggered: { solver.displayMode = 1; solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK) }
+                        }
+                        MenuItem { 
+                            text: "Мнимая часть Im(u)"; checkable: true; checked: solver.displayMode === 2
+                            onTriggered: { solver.displayMode = 2; solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK) }
+                        }
+                    }
+                    Menu {
+                        title: "Плотность энергии w(x)"
+                        width: 250
+                        MenuItem { 
+                            text: "Модуль |w(x)|"; checkable: true; checked: solver.displayModeW === 0
+                            onTriggered: { solver.displayModeW = 0; solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK) }
+                        }
+                        MenuItem { 
+                            text: "Дейст. часть Re(w)"; checkable: true; checked: solver.displayModeW === 1
+                            onTriggered: { solver.displayModeW = 1; solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK) }
+                        }
+                        MenuItem { 
+                            text: "Мнимая часть Im(w)"; checkable: true; checked: solver.displayModeW === 2
+                            onTriggered: { solver.displayModeW = 2; solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK) }
+                        }
+                    }
+                    MenuItem {
+                        text: "Показывать экстремумы"
+                        checkable: true
+                        checked: false
+                        id: menuExtremaCheck
                     }
                 }
             }
 
-            Label { text: "Энергия:" }
-            ComboBox {
-                id: displayModeWCombo
-                model: ["Модуль |w(x)|", "Дейст. часть Re(w)", "Мнимая часть Im(w)"]
-                onCurrentIndexChanged: {
-                    if (typeof solver !== "undefined" && typeof seriesNumW !== "undefined") {
-                        solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK)
-                    }
-                }
-            }
-            
-            ToolSeparator {}
-            
-            CheckBox {
-                id: showExtremaCheck
-                text: "Экстремумы"
-                checked: true
+            ToolSeparator { visible: solver.hasAnalytic }
+
+            ToolButton {
+                text: "Анализ погрешностей"
+                visible: solver.hasAnalytic
+                onClicked: errorsDialog.open()
             }
 
             Item { Layout.fillWidth: true }
@@ -128,8 +190,8 @@ ApplicationWindow {
                 antialiasing: true
                 
                 ValueAxis { id: axisXField; titleText: "x, м"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYField; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYK; labelsColor: "#333333"; gridLineColor: "#f0f0f0"; color: "#333333" }
+                ValueAxis { id: axisYField; titleText: "u"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
+                ValueAxis { id: axisYK; titleText: "k(x)"; labelsColor: "#333333"; gridLineColor: "#f0f0f0"; color: "#333333" }
 
                 LineSeries {
                     id: seriesNumU
@@ -155,7 +217,7 @@ ApplicationWindow {
                     color: "#000000"
                     markerSize: 8
                     axisX: axisXField; axisY: axisYField
-                    visible: showExtremaCheck.checked
+                    visible: menuExtremaCheck.checked
                     borderColor: "white"
                     borderWidth: 2
                     onHovered: (point, state) => showTooltip(chartField, this, point, state, "u(x) ЭКСТРЕМУМ")
@@ -183,8 +245,8 @@ ApplicationWindow {
                 antialiasing: true
                 
                 ValueAxis { id: axisXEnergy; titleText: "x, м"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYEnergy; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYP; labelsColor: "#333333"; gridLineColor: "#f0f0f0"; color: "#333333" }
+                ValueAxis { id: axisYEnergy; titleText: "w"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
+                ValueAxis { id: axisYP; titleText: "P"; labelsColor: "#333333"; gridLineColor: "#f0f0f0"; color: "#333333" }
 
                 LineSeries {
                     id: seriesNumW
@@ -210,7 +272,7 @@ ApplicationWindow {
                     color: "#198754"
                     markerSize: 8
                     axisX: axisXEnergy; axisY: axisYEnergy
-                    visible: showExtremaCheck.checked
+                    visible: menuExtremaCheck.checked
                     borderColor: "white"
                     borderWidth: 2
                     onHovered: (point, state) => showTooltip(chartEnergy, this, point, state, "w(x) ЭКСТРЕМУМ")

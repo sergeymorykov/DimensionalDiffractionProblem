@@ -21,7 +21,7 @@ DiffractionSolver::DiffractionSolver(QObject *parent)
       m_displayMode(DisplayMode::Modulus), m_displayModeW(DisplayMode::Modulus),
       m_displayModeK(DisplayMode::Modulus),
       m_displayModeP(DisplayMode::Modulus), m_a(-0.01), m_b(0.01), m_c(-0.05),
-      m_boundLeft(-0.05), m_boundRight(1.01),
+      m_boundLeft(-0.05), m_boundRight(0.05),
       m_nInner(160), m_nLeft(160), m_nRight(160), m_omega(2.0 * M_PI * C_LIGHT),
       m_eps(75.0), m_alpha(0.8), m_beta(3.0), m_gamma(20.0), m_sigma(8e+2),
       m_hasAnalytic(true), m_maxErrorU(0.0), m_maxErrorW(0.0),

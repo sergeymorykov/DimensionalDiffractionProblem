@@ -194,7 +194,7 @@ Window {
                             Layout.fillWidth: true
                         }
 
-                        Label { text: "Диэл. проницаемость тела eps (Inner):" }
+                        Label { text: "Диэл. проницаемость тела ε (Inner):" }
                         TextField {
                             id: tfEpsInner
                             text: solver ? solver.epsInner.toString() : ""
@@ -203,7 +203,7 @@ Window {
                             Layout.fillWidth: true
                         }
 
-                        Label { text: "Диэл. проницаемость среды eps (Outer):" }
+                        Label { text: "Диэл. проницаемость среды ε (Outer):" }
                         TextField {
                             id: tfEpsOuter
                             text: solver ? solver.epsOuter.toString() : ""
@@ -212,7 +212,7 @@ Window {
                             Layout.fillWidth: true
                         }
 
-                        Label { text: "Проводимость sigma [См/м]:" }
+                        Label { text: "Проводимость σ [См/м]:" }
                         TextField {
                             id: tfSigma
                             text: solver ? solver.sigma.toString() : ""

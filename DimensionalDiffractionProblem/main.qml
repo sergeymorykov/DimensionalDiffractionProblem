@@ -24,7 +24,7 @@ ApplicationWindow {
                 return;
             }
         }
-        oneDimWindow.show();
+        oneDimWindow.showMaximized();
         selector.hide();
     }
 
