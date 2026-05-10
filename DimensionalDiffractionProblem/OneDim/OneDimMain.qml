@@ -14,6 +14,8 @@ ApplicationWindow {
     title: "One-Dimensional Diffraction Problem"
     color: "#ffffff"
 
+    property bool hasCalculated: false
+
     DiffractionSolver {
         id: solver
     }
@@ -27,6 +29,7 @@ ApplicationWindow {
             axisXEnergy.min = solver.boundLeft
             axisXEnergy.max = solver.boundRight
             solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK)
+            hasCalculated = true
         }
     }
 
@@ -72,13 +75,14 @@ ApplicationWindow {
             spacing: 5
             
             ToolButton {
-                text: "Обновить расчет"
+                text: hasCalculated ? "Обновить расчет" : "Расчет"
                 onClicked: {
                     axisXField.min = solver.boundLeft
                     axisXField.max = solver.boundRight
                     axisXEnergy.min = solver.boundLeft
                     axisXEnergy.max = solver.boundRight
                     solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK)
+                    hasCalculated = true
                 }
             }
             
@@ -173,9 +177,11 @@ ApplicationWindow {
         color: "#f8f9fa"
 
         ColumnLayout {
+            id: chartsLayout
             anchors.fill: parent
             anchors.margins: 10
             spacing: 10
+            visible: hasCalculated
 
             ChartView {
                 id: chartField
@@ -287,6 +293,48 @@ ApplicationWindow {
                 }
             }
         }
+
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            visible: !hasCalculated
+            
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: 20
+                
+                Label {
+                    text: "Для получения результатов необходимо ввести параметры,\nа затем нажать кнопку «Расчет»."
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: "#6c757d"
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.alignment: Qt.AlignHCenter
+                }
+                
+                Button {
+                    text: "Ввести параметры"
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: {
+                        paramsDialog.currentIndex = 0;
+                        paramsDialog.show();
+                    }
+                }
+                
+                Button {
+                    text: "Расчет"
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: {
+                        axisXField.min = solver.boundLeft
+                        axisXField.max = solver.boundRight
+                        axisXEnergy.min = solver.boundLeft
+                        axisXEnergy.max = solver.boundRight
+                        solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK)
+                        hasCalculated = true
+                    }
+                }
+            }
+        }
     }
     
     Connections {
@@ -378,10 +426,6 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        axisXField.min = solver.boundLeft
-        axisXField.max = solver.boundRight
-        axisXEnergy.min = solver.boundLeft
-        axisXEnergy.max = solver.boundRight
-        solver.solveAndPlot(seriesNumU, seriesExactU, seriesNumW, seriesExactW, seriesExtremaU, seriesExtremaW, seriesNumP, seriesNumK)
+        // Изначально ничего не рассчитываем, ждем действий пользователя
     }
 }
