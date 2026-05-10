@@ -1,56 +1,130 @@
-# C++ objects and libs
+# ==============================================================================
+# СИСТЕМНЫЕ И ПРИКЛАДНЫЕ ФАЙЛЫ (Visual Studio / Windows / macOS)
+# ==============================================================================
+.vs/
+[Bb]in/
+[Oo]bj/
+out/
+Generated\ Files/
+Win32/
+x64/
+*.suo
+*.user
+*.userosscache
+*.sln.docupdates
+*.VC.db
+*.VC.opendb
+*.DS_Store
+Thumbs.db
+
+# ==============================================================================
+# C++: ОБЪЕКТЫ, БИБЛИОТЕКИ И ТЕМП-ФАЙЛЫ
+# ==============================================================================
+*.o
+*.obj
 *.slo
 *.lo
-*.o
 *.a
+*.lib
 *.la
 *.lai
 *.so
 *.so.*
 *.dll
 *.dylib
+*.exe
+*.out
+*.app
+*.exp
+*.ilk
+*.pdb
+*.map
+*.gch
+*.pch
+*.d
+*.dwo
+*.tmp
+*.log
+*.bak
+*.swp
 
-# Qt-es
-object_script.*.Release
-object_script.*.Debug
-*_plugin_import.cpp
-/.qmake.cache
-/.qmake.stash
-*.pro.user
-*.pro.user.*
-*.qbs.user
-*.qbs.user.*
+# ==============================================================================
+# CMAKE: ГЕНЕРИРУЕМЫЕ ФАЙЛЫ
+# ==============================================================================
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+CMakeUserPresets.json
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+Testing/
+.cache/
+
+# ==============================================================================
+# QT: АВТОГЕНЕРАЦИЯ И СЛУЖЕБНЫЕ ФАЙЛЫ
+# ==============================================================================
+# Папка автогенерации (самое важное для CMake + Qt)
+*_autogen/
+.qt/
+
+# Мета-объекты и ресурсы
 *.moc
 moc_*.cpp
 moc_*.h
 qrc_*.cpp
 ui_*.h
+*_plugin_import.cpp
+
+# QML и кэш
 *.qmlc
 *.jsc
+*_qmlcache.qrc
+
+# Старые форматы и qmake (на всякий случай)
+.qmake.cache
+.qmake.stash
+*.pro.user
+*.pro.user.*
+*.qbs.user
+*.qbs.user.*
+object_script.*.Release
+object_script.*.Debug
 Makefile*
-*build-*
-build/
 *.qm
 *.prl
 *.qmlls.ini
 
-# Qt unit tests
-target_wrapper.*
+# ==============================================================================
+# ДИРЕКТОРИИ СБОРКИ (BUILD)
+# ==============================================================================
+[Bb]uild/
+build-*/
 
-# QtCreator
+# ==============================================================================
+# ИНСТРУМЕНТЫ (VS Code / vcpkg / QtCreator)
+# ==============================================================================
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+!*.code-workspace
+*.vsix
+
+vcpkg_installed/
 *.autosave
-
-# QtCreator Qml
+target_wrapper.*
 *.qmlproject.user
 *.qmlproject.user.*
-
-# QtCreator CMake
 CMakeLists.txt.user*
-
-# QtCreator 4.8< compilation database
-compile_commands.json
-
-# QtCreator local machine specific files for imported projects
 *creator.user*
 
-*_qmlcache.qrc
+# ==============================================================================
+# ПРОЧЕЕ
+# ==============================================================================
+*.mod
+*.smod
