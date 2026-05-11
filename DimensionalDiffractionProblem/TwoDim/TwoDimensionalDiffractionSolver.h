@@ -3,6 +3,9 @@
 
 #include <QObject>
 #include <QString>
+#include <QPointF>
+#include <QVector>
+#include <vector>
 
 class TwoDimensionalDiffractionSolver : public QObject
 {
@@ -13,6 +16,9 @@ class TwoDimensionalDiffractionSolver : public QObject
 
     enum KFunctionType { ByShape, LinearGradient, GaussianSpot, PeriodicGrating };
     Q_ENUM(KFunctionType)
+
+    enum InputMode { Manual, CsvContour, CsvPointCloud };
+    Q_ENUM(InputMode)
 
     Q_PROPERTY(ShapeType shapeType READ shapeType WRITE setShapeType NOTIFY shapeChanged)
     Q_PROPERTY(KFunctionType kFunction READ kFunction WRITE setKFunction NOTIFY shapeChanged)
@@ -41,6 +47,9 @@ class TwoDimensionalDiffractionSolver : public QObject
     Q_PROPERTY(double maxProfile READ maxProfile NOTIFY resultsComputed)
     Q_PROPERTY(QString profileTitle READ profileTitle NOTIFY resultsComputed)
     Q_PROPERTY(QString absorptionTitle READ absorptionTitle NOTIFY resultsComputed)
+
+    Q_PROPERTY(int inputMode READ inputMode WRITE setInputMode NOTIFY inputModeChanged)
+    Q_PROPERTY(QString csvFileName READ csvFileName NOTIFY csvDataLoaded)
 
 public:
     explicit TwoDimensionalDiffractionSolver(QObject *parent = nullptr);
@@ -103,6 +112,14 @@ public:
     QString profileTitle() const;
     QString absorptionTitle() const;
 
+    int inputMode() const;
+    void setInputMode(int mode);
+    QString csvFileName() const;
+
+    Q_INVOKABLE bool loadCsvContour(const QString &fileUrl);
+    Q_INVOKABLE bool loadCsvPointCloud(const QString &fileUrl);
+    Q_INVOKABLE void clearCsvData();
+
 public slots:
     void calculate();
     void calculateAsync();
@@ -110,6 +127,9 @@ public slots:
 
 private:
     bool isInShape(double x, double y) const;
+    bool isInContour(double x, double y) const;
+    double interpolateCloudEps(double x, double y) const;
+    double interpolateCloudSigma(double x, double y) const;
 
 signals:
     void parametersChanged();
@@ -118,6 +138,8 @@ signals:
     void isCalculatingChanged();
     void shapeChanged();
     void profilePreviewUpdated();
+    void inputModeChanged();
+    void csvDataLoaded();
 
 private:
     double m_radius;
@@ -142,6 +164,22 @@ private:
     double m_shapeWidth;
     double m_shapeHeight;
     double m_rotationAngle;
+
+    // CSV support
+    InputMode m_inputMode;
+    QString m_csvFileName;
+    QVector<QPointF> m_contourPoints;
+
+    // Point cloud data (regular grid)
+    struct PointCloudData {
+        std::vector<double> eps;
+        std::vector<double> sigma;
+        double xMin = 0.0, xMax = 0.0, yMin = 0.0, yMax = 0.0;
+        double dx = 1.0, dy = 1.0;
+        int gridNx = 0, gridNy = 0;
+        bool valid = false;
+    };
+    PointCloudData m_cloudData;
 };
 
 #endif // TWODIMENSIONALDIFFRACTIONSOLVER_H

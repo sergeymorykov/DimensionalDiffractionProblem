@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -16,6 +17,7 @@ int main(int argc, char *argv[])
 
     QQuickStyle::setStyle("Material");
     QApplication app(argc, argv);
+    app.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/dimensionaldiffractionproblem/icons/app_icon.svg")));
 
     qmlRegisterType<DiffractionSolver>("OneDimensionalDiffractionProblem", 1, 0, "DiffractionSolver");
     qmlRegisterType<TwoDimensionalDiffractionSolver>("twodimensionaldiffractionproblem", 1, 0, "DiffractionSolver");

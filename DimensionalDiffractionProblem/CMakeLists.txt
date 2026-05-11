@@ -63,6 +63,8 @@ if(QT_VERSION VERSION_GREATER_EQUAL 6.2)
             OneDim/OneDimParametersDialog.qml
             TwoDim/TwoDimMain.qml
             TwoDim/TwoDimParametersDialog.qml
+        RESOURCES
+            icons/app_icon.svg
     )
 endif()
 

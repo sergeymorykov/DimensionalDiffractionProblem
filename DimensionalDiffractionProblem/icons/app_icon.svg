@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="60%">
+      <stop offset="0%"   stop-color="#1e3a8a"/>
+      <stop offset="100%" stop-color="#0b1230"/>
+    </radialGradient>
+    <linearGradient id="obstacle" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%"   stop-color="#ffd166"/>
+      <stop offset="100%" stop-color="#ef476f"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="256" height="256" rx="40" ry="40" fill="url(#bg)"/>
+
+  <!-- Incident plane wavefronts (vertical lines on the left) -->
+  <g stroke="#7dd3fc" stroke-width="3" stroke-linecap="round" opacity="0.85">
+    <line x1="28"  y1="40" x2="28"  y2="216"/>
+    <line x1="46"  y1="40" x2="46"  y2="216"/>
+    <line x1="64"  y1="40" x2="64"  y2="216"/>
+    <line x1="82"  y1="40" x2="82"  y2="216"/>
+  </g>
+
+  <!-- Diffracted circular wavefronts emanating from the obstacle -->
+  <g fill="none" stroke="#22d3ee" stroke-width="3" opacity="0.9">
+    <circle cx="148" cy="128" r="32"/>
+    <circle cx="148" cy="128" r="52" opacity="0.75"/>
+    <circle cx="148" cy="128" r="72" opacity="0.55"/>
+    <circle cx="148" cy="128" r="92" opacity="0.35"/>
+  </g>
+
+  <!-- Obstacle (scatterer) -->
+  <circle cx="148" cy="128" r="22" fill="url(#obstacle)" stroke="#fff" stroke-width="2"/>
+
+  <!-- Arrow indicating wave propagation direction -->
+  <g stroke="#e0f2fe" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="100" y1="128" x2="120" y2="128"/>
+    <polyline points="114,122 122,128 114,134"/>
+  </g>
+</svg>

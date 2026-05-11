@@ -5,11 +5,15 @@ import QtQuick.Layouts
 import twodimensionaldiffractionproblem 1.0
 
 ApplicationWindow {
+    id: mainWindow
     visible: true
+    visibility: Window.Maximized
     width: 1280
     height: 800
     title: "2D Diffraction Problem"
     color: "#ffffff"
+
+    property bool hasCalculated: false
 
     DiffractionSolver {
         id: solver
@@ -27,6 +31,10 @@ ApplicationWindow {
     TwoDimParametersDialog {
         id: paramsDialog
         solver: solver
+        applyCallback: function() {
+            solver.calculateAsync()
+            hasCalculated = true
+        }
     }
 
     header: ToolBar {
@@ -35,15 +43,20 @@ ApplicationWindow {
             spacing: 5
 
             ToolButton {
-                text: solver.isCalculating ? "Остановить" : "Запуск расчета"
-                onClicked: if (!solver.isCalculating) solver.calculateAsync()
-                enabled: !solver.isCalculating // Assuming no cancel for now, just disabled during calc
+                text: solver.isCalculating ? "Вычисление..." : (hasCalculated ? "Обновить расчет" : "Расчет")
+                onClicked: {
+                    if (!solver.isCalculating) {
+                        solver.calculateAsync()
+                        hasCalculated = true
+                    }
+                }
+                enabled: !solver.isCalculating
             }
 
             ToolSeparator {}
 
             ToolButton {
-                text: "Геометрия и сетка"
+                text: "Геометрия"
                 onClicked: {
                     paramsDialog.currentIndex = 0;
                     paramsDialog.show()
@@ -52,9 +65,18 @@ ApplicationWindow {
             }
 
             ToolButton {
-                text: "Среда и физика"
+                text: "Сетка"
                 onClicked: {
                     paramsDialog.currentIndex = 1;
+                    paramsDialog.show()
+                }
+                enabled: !solver.isCalculating
+            }
+
+            ToolButton {
+                text: "Среда"
+                onClicked: {
+                    paramsDialog.currentIndex = 2;
                     paramsDialog.show()
                 }
                 enabled: !solver.isCalculating
@@ -70,92 +92,163 @@ ApplicationWindow {
         }
     }
 
-    component ChartWithAxes : GroupBox {
+    // ── Фиксированные размеры декораций (одинаковые для всех 4 графиков) ──
+    readonly property int plotLeftMargin: 58   // Y-метки (40) + Y-label (18)
+    readonly property int plotBottomMargin: 32 // X-метки (14) + X-label (18)
+    readonly property int plotRightMargin: 65  // Colorbar
+    readonly property int plotTopMargin: 0     // (title GroupBox уже вне plot area)
+
+    component ChartWithAxes : Item {
+        id: chartRoot
         property alias imageSource: img.source
+        property string chartTitle: ""
         property string unit: ""
         property double minValue: 0.0
         property double maxValue: 1.0
-        
+
         Layout.fillWidth: true
         Layout.fillHeight: true
 
-        RowLayout {
-            anchors.fill: parent
-            spacing: 5
+        // ── Заголовок графика ──
+        Text {
+            id: titleLabel
+            text: chartRoot.chartTitle
+            font.pixelSize: 13
+            font.bold: true
+            color: "#333"
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.leftMargin: plotLeftMargin
+            anchors.topMargin: 2
+        }
 
-            // Y-axis markers and label
-            ColumnLayout {
-                height: img.paintedHeight
-                Layout.alignment: Qt.AlignVCenter
-                spacing: 0
-                Text { text: solver.boundY.toFixed(1); font.pixelSize: 10; color: "#444" }
-                Item { Layout.fillHeight: true }
-                Text { text: "0.0"; font.pixelSize: 10; color: "#444" }
-                Item { Layout.fillHeight: true }
-                Text { text: "-" + solver.boundY.toFixed(1); font.pixelSize: 10; color: "#444" }
+        // ── Всё содержимое графика (plotArea + оси + colorbar) ──
+        Item {
+            id: plotSpace
+            anchors.fill: parent
+            anchors.topMargin: titleLabel.implicitHeight + 6
+
+            // ── Plot area с правильным aspect ratio, центрирован ──
+            Rectangle {
+                id: plotArea
+                property real aspectRatio: solver.boundX > 0 && solver.boundY > 0
+                                           ? solver.boundX / solver.boundY : 1.0
+                // Доступная ширина/высота за вычетом декораций
+                property real availW: plotSpace.width - plotLeftMargin - plotRightMargin
+                property real availH: plotSpace.height - plotBottomMargin
+
+                width: Math.min(availW, availH * aspectRatio)
+                height: Math.min(availH, availW / aspectRatio)
+                x: plotLeftMargin + (availW - width) / 2
+                y: (availH - height) / 2
+
+                color: "black"
+                border.color: "#555"
+                border.width: 1
+
+                Image {
+                    id: img
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    fillMode: Image.Stretch
+                    cache: false
+                }
             }
 
+            // ── Y-axis метки ──
+            Item {
+                x: plotArea.x - 20 - 38
+                y: plotArea.y
+                width: 38
+                height: plotArea.height
+
+                Text {
+                    anchors.top: parent.top
+                    anchors.right: parent.right; anchors.rightMargin: 3
+                    text: solver.boundY.toFixed(1)
+                    font.pixelSize: 10; color: "#444"
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right; anchors.rightMargin: 3
+                    text: "0.0"
+                    font.pixelSize: 10; color: "#444"
+                }
+                Text {
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right; anchors.rightMargin: 3
+                    text: "-" + solver.boundY.toFixed(1)
+                    font.pixelSize: 10; color: "#444"
+                }
+            }
+
+            // ── Y-axis label (повёрнутый) ──
             Text {
                 text: "Y [м]"
                 rotation: -90
                 font.pixelSize: 12
                 color: "#888"
-                Layout.alignment: Qt.AlignVCenter
+                x: plotArea.x - 24
+                y: plotArea.y + plotArea.height / 2 - implicitWidth / 2
             }
 
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 2
+            // ── X-axis метки ──
+            Item {
+                x: plotArea.x
+                y: plotArea.y + plotArea.height + 2
+                width: plotArea.width
+                height: 14
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    color: "black"
-                    border.color: "#555"
-                    border.width: 1
-
-                    Image {
-                        id: img
-                        anchors.fill: parent
-                        anchors.margins: 1
-                        fillMode: Image.PreserveAspectFit
-                        cache: false
-                    }
-                }
-
-                // X-axis markers
-                RowLayout {
-                    width: img.paintedWidth
-                    Layout.alignment: Qt.AlignHCenter
-                    Text { text: "-" + solver.boundX.toFixed(1); font.pixelSize: 10; color: "#444" }
-                    Item { Layout.fillWidth: true }
-                    Text { text: "0.0"; font.pixelSize: 10; color: "#444" }
-                    Item { Layout.fillWidth: true }
-                    Text { text: solver.boundX.toFixed(1); font.pixelSize: 10; color: "#444" }
-                }
-
-                // X-axis label
                 Text {
-                    text: "X [м]"
-                    Layout.alignment: Qt.AlignHCenter
-                    font.pixelSize: 12
-                    color: "#888"
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "-" + solver.boundX.toFixed(1)
+                    font.pixelSize: 10; color: "#444"
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "0.0"
+                    font.pixelSize: 10; color: "#444"
+                }
+                Text {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: solver.boundX.toFixed(1)
+                    font.pixelSize: 10; color: "#444"
                 }
             }
 
-            // Colorbar
-            ColumnLayout {
-                width: 60
-                Layout.fillHeight: true
-                spacing: 2
-                
-                Text { text: maxValue.toExponential(2); font.pixelSize: 10; Layout.alignment: Qt.AlignHCenter }
-                
+            // ── X-axis label ──
+            Text {
+                text: "X [м]"
+                font.pixelSize: 12
+                color: "#888"
+                x: plotArea.x + plotArea.width / 2 - implicitWidth / 2
+                y: plotArea.y + plotArea.height + 18
+            }
+
+            // ── Colorbar ──
+            Item {
+                x: plotArea.x + plotArea.width + 5
+                y: plotArea.y
+                width: plotRightMargin - 10
+                height: plotArea.height
+
+                Text {
+                    text: maxValue.toExponential(2)
+                    font.pixelSize: 10
+                    anchors.bottom: cbRect.top
+                    anchors.bottomMargin: 2
+                    anchors.horizontalCenter: cbRect.horizontalCenter
+                }
+
                 Rectangle {
+                    id: cbRect
                     width: 20
-                    Layout.fillHeight: true
-                    Layout.alignment: Qt.AlignHCenter
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.horizontalCenter: parent.horizontalCenter
                     gradient: Gradient {
                         GradientStop { position: 0.0; color: "red" }
                         GradientStop { position: 0.25; color: "yellow" }
@@ -167,8 +260,21 @@ ApplicationWindow {
                     border.width: 1
                 }
 
-                Text { text: minValue.toExponential(2); font.pixelSize: 10; Layout.alignment: Qt.AlignHCenter }
-                Text { text: unit; font.pixelSize: 10; font.bold: true; Layout.alignment: Qt.AlignHCenter }
+                Text {
+                    text: minValue.toExponential(2)
+                    font.pixelSize: 10
+                    anchors.top: cbRect.bottom
+                    anchors.topMargin: 2
+                    anchors.horizontalCenter: cbRect.horizontalCenter
+                }
+                Text {
+                    text: unit
+                    font.pixelSize: 10
+                    font.bold: true
+                    anchors.top: cbRect.bottom
+                    anchors.topMargin: 16
+                    anchors.horizontalCenter: cbRect.horizontalCenter
+                }
             }
         }
     }
@@ -179,13 +285,16 @@ ApplicationWindow {
 
         GridLayout {
             anchors.fill: parent
-            anchors.margins: 15
+            anchors.margins: 10
             columns: 2
-            columnSpacing: 15
-            rowSpacing: 15
+            columnSpacing: 10
+            rowSpacing: 10
+            visible: hasCalculated
+            uniformCellWidths: true
+            uniformCellHeights: true
 
             ChartWithAxes {
-                title: "Модуль поля |u|"
+                chartTitle: "Модуль поля |u|"
                 imageSource: "image://heatmap/field?t=0"
                 id: fieldImage
                 unit: "[В/м]"
@@ -194,7 +303,7 @@ ApplicationWindow {
             }
 
             ChartWithAxes {
-                title: "Плотность энергии w(x,y)"
+                chartTitle: "Плотность энергии w(x,y)"
                 imageSource: "image://heatmap/energy?t=0"
                 id: energyImage
                 unit: "[Дж/м³]"
@@ -203,21 +312,59 @@ ApplicationWindow {
             }
 
             ChartWithAxes {
-                title: solver.absorptionTitle
+                chartTitle: solver.absorptionTitle
                 imageSource: "image://heatmap/absorption?t=0"
                 id: absImage
-                unit: (solver.shapeType === 0 && solver.kFunction === 0 && solver.sigma === 0.0) ? "[В/м]" : "[Вт/м³]"
+                unit: (solver.inputMode === 0 && solver.shapeType === 0 && solver.kFunction === 0 && solver.sigma === 0.0) ? "[В/м]" : "[Вт/м³]"
                 minValue: solver.minAbsorption
                 maxValue: solver.maxAbsorption
             }
 
             ChartWithAxes {
-                title: solver.profileTitle
+                chartTitle: solver.profileTitle
                 imageSource: "image://heatmap/profile?t=0"
                 id: profImage
-                unit: (solver.shapeType === 0 && solver.kFunction === 0) ? "[В/м]" : "[-]"
+                unit: (solver.inputMode === 0 && solver.shapeType === 0 && solver.kFunction === 0) ? "[В/м]" : "[-]"
                 minValue: solver.minProfile
                 maxValue: solver.maxProfile
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            visible: !hasCalculated
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: 20
+
+                Label {
+                    text: "Для получения результатов необходимо ввести параметры,\nа затем нажать кнопку «Расчет»."
+                    font.pixelSize: 18
+                    font.bold: true
+                    color: "#6c757d"
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                Button {
+                    text: "Ввести параметры"
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: {
+                        paramsDialog.currentIndex = 0;
+                        paramsDialog.show();
+                    }
+                }
+
+                Button {
+                    text: "Расчет"
+                    Layout.alignment: Qt.AlignHCenter
+                    onClicked: {
+                        solver.calculateAsync()
+                        hasCalculated = true
+                    }
+                }
             }
         }
     }
@@ -231,6 +378,6 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        solver.calculateAsync();
+        // Изначально ничего не рассчитываем, ждем действий пользователя
     }
 }

@@ -39,7 +39,7 @@ ApplicationWindow {
                 return;
             }
         }
-        twoDimWindow.show();
+        twoDimWindow.showMaximized();
         selector.hide();
     }
 

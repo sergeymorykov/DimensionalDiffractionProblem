@@ -3,10 +3,15 @@
 #include <iostream>
 #include <vector>
 #include <complex>
+#include <algorithm>
 #include <QImage>
 #include <omp.h>
 #include <QtConcurrent>
 #include <QFutureWatcher>
+#include <QFile>
+#include <QTextStream>
+#include <QUrl>
+#include <QFileInfo>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -31,9 +36,12 @@ const double MU_0 = 4.0 * M_PI * 1e-7;
 const double EPS_0 = 8.8541878128e-12;
 
 TwoDimensionalDiffractionSolver::TwoDimensionalDiffractionSolver(QObject *parent)
-    : QObject(parent), m_radius(1.0), m_epsInner(4.0), m_epsOuter(1.0), m_sigma(0.0), m_frequency(3e8), 
+    : QObject(parent), m_radius(1.0), m_epsInner(4.0), m_epsOuter(1.0), m_sigma(0.0), m_frequency(3e8),
       m_boundX(2.0), m_boundY(2.0), m_nX(400), m_nY(400), m_amplitude(1.0), m_isCalculating(false),
-      m_shapeType(Circle), m_kFunction(ByShape), m_shapeWidth(1.0), m_shapeHeight(0.5), m_rotationAngle(0.0)
+      m_minField(0.0), m_maxField(1.0), m_minEnergy(0.0), m_maxEnergy(1.0),
+      m_minAbsorption(0.0), m_maxAbsorption(1.0), m_minProfile(0.0), m_maxProfile(1.0),
+      m_shapeType(Circle), m_kFunction(ByShape), m_shapeWidth(1.0), m_shapeHeight(0.5), m_rotationAngle(0.0),
+      m_inputMode(Manual)
 {
     // Initialize empty images
     QMutexLocker locker(&getGlobalImageMutex());
@@ -45,6 +53,219 @@ TwoDimensionalDiffractionSolver::TwoDimensionalDiffractionSolver(QObject *parent
 
     connect(this, &TwoDimensionalDiffractionSolver::parametersChanged, this, &TwoDimensionalDiffractionSolver::updateProfilePreview);
     connect(this, &TwoDimensionalDiffractionSolver::shapeChanged, this, &TwoDimensionalDiffractionSolver::updateProfilePreview);
+}
+
+// ─── InputMode / CSV ────────────────────────────────────────────────────────
+
+int TwoDimensionalDiffractionSolver::inputMode() const { return static_cast<int>(m_inputMode); }
+void TwoDimensionalDiffractionSolver::setInputMode(int mode)
+{
+    InputMode m = static_cast<InputMode>(mode);
+    if (m_inputMode != m) {
+        m_inputMode = m;
+        emit inputModeChanged();
+        updateProfilePreview();
+    }
+}
+
+QString TwoDimensionalDiffractionSolver::csvFileName() const { return m_csvFileName; }
+
+// Utility: strip "file:///" prefix from QML URL
+static QString urlToPath(const QString &fileUrl)
+{
+    QUrl url(fileUrl);
+    return url.isLocalFile() ? url.toLocalFile() : fileUrl;
+}
+
+bool TwoDimensionalDiffractionSolver::loadCsvContour(const QString &fileUrl)
+{
+    QString path = urlToPath(fileUrl);
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+
+    QTextStream in(&f);
+    QVector<QPointF> pts;
+    bool firstLine = true;
+    while (!in.atEnd()) {
+        QString line = in.readLine().trimmed();
+        if (line.isEmpty()) continue;
+        if (firstLine) { firstLine = false; continue; } // skip header
+        QStringList parts = line.split(',');
+        if (parts.size() < 2) continue;
+        bool okX, okY;
+        double x = parts[0].trimmed().toDouble(&okX);
+        double y = parts[1].trimmed().toDouble(&okY);
+        if (okX && okY) pts.append(QPointF(x, y));
+    }
+    if (pts.size() < 3) return false;
+
+    // Derive bounding box and update grid to fit the contour data
+    double xMin = pts[0].x(), xMax = pts[0].x();
+    double yMin = pts[0].y(), yMax = pts[0].y();
+    for (const auto &p : pts) {
+        xMin = std::min(xMin, p.x()); xMax = std::max(xMax, p.x());
+        yMin = std::min(yMin, p.y()); yMax = std::max(yMax, p.y());
+    }
+    double margin = std::max((xMax - xMin), (yMax - yMin)) * 0.25;
+    double newBoundX = std::max(std::abs(xMin), std::abs(xMax)) + margin;
+    double newBoundY = std::max(std::abs(yMin), std::abs(yMax)) + margin;
+    m_boundX = newBoundX;
+    m_boundY = newBoundY;
+
+    m_contourPoints = pts;
+    m_csvFileName = QFileInfo(path).fileName();
+    m_inputMode = CsvContour;
+    emit inputModeChanged();
+    emit csvDataLoaded();
+    emit parametersChanged();
+    updateProfilePreview();
+    return true;
+}
+
+bool TwoDimensionalDiffractionSolver::loadCsvPointCloud(const QString &fileUrl)
+{
+    QString path = urlToPath(fileUrl);
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+
+    QTextStream in(&f);
+    std::vector<double> xs, ys, epss, sigs;
+    bool firstLine = true;
+    while (!in.atEnd()) {
+        QString line = in.readLine().trimmed();
+        if (line.isEmpty()) continue;
+        if (firstLine) { firstLine = false; continue; }
+        QStringList parts = line.split(',');
+        if (parts.size() < 4) continue;
+        bool ok1,ok2,ok3,ok4;
+        double x  = parts[0].trimmed().toDouble(&ok1);
+        double y  = parts[1].trimmed().toDouble(&ok2);
+        double ep = parts[2].trimmed().toDouble(&ok3);
+        double sg = parts[3].trimmed().toDouble(&ok4);
+        if (ok1&&ok2&&ok3&&ok4) { xs.push_back(x); ys.push_back(y); epss.push_back(ep); sigs.push_back(sg); }
+    }
+    if (xs.size() < 4) return false;
+
+    // Determine bounding box
+    double xMin = *std::min_element(xs.begin(), xs.end());
+    double xMax = *std::max_element(xs.begin(), xs.end());
+    double yMin = *std::min_element(ys.begin(), ys.end());
+    double yMax = *std::max_element(ys.begin(), ys.end());
+
+    // Detect unique x/y counts to build a regular grid
+    std::vector<double> uxs = xs, uys = ys;
+    std::sort(uxs.begin(), uxs.end()); uxs.erase(std::unique(uxs.begin(), uxs.end()), uxs.end());
+    std::sort(uys.begin(), uys.end()); uys.erase(std::unique(uys.begin(), uys.end()), uys.end());
+    int gNx = static_cast<int>(uxs.size());
+    int gNy = static_cast<int>(uys.size());
+
+    // CSV must define at least a 2x2 regular grid for bilinear interpolation
+    if (gNx < 2 || gNy < 2) return false;
+
+    // Build regular grid arrays
+    PointCloudData cd;
+    cd.xMin = xMin; cd.xMax = xMax;
+    cd.yMin = yMin; cd.yMax = yMax;
+    cd.gridNx = gNx; cd.gridNy = gNy;
+    cd.dx = (xMax - xMin) / (gNx - 1);
+    cd.dy = (yMax - yMin) / (gNy - 1);
+    if (cd.dx <= 0.0 || cd.dy <= 0.0) return false;
+
+    const size_t total = static_cast<size_t>(gNx) * static_cast<size_t>(gNy);
+    cd.eps.assign(total, m_epsOuter);
+    cd.sigma.assign(total, 0.0);
+
+    for (int i = 0; i < (int)xs.size(); ++i) {
+        int ix = (int)std::round((xs[i] - xMin) / cd.dx);
+        int iy = (int)std::round((ys[i] - yMin) / cd.dy);
+        ix = std::max(0, std::min(ix, gNx - 1));
+        iy = std::max(0, std::min(iy, gNy - 1));
+        cd.eps [static_cast<size_t>(iy) * gNx + ix] = epss[i];
+        cd.sigma[static_cast<size_t>(iy) * gNx + ix] = sigs[i];
+    }
+    cd.valid = true;
+    m_cloudData = cd;
+
+    // Update simulation bounds to match CSV data bounds
+    double margin = std::max((xMax - xMin), (yMax - yMin)) * 0.1;
+    m_boundX = std::max(std::abs(xMin), std::abs(xMax)) + margin;
+    m_boundY = std::max(std::abs(yMin), std::abs(yMax)) + margin;
+
+    m_csvFileName = QFileInfo(path).fileName();
+    m_inputMode = CsvPointCloud;
+    emit inputModeChanged();
+    emit csvDataLoaded();
+    emit parametersChanged();
+    updateProfilePreview();
+    return true;
+}
+
+void TwoDimensionalDiffractionSolver::clearCsvData()
+{
+    m_contourPoints.clear();
+    m_cloudData.valid = false;
+    m_csvFileName.clear();
+    m_inputMode = Manual;
+    emit inputModeChanged();
+    emit csvDataLoaded();
+    updateProfilePreview();
+}
+
+// Ray-casting algorithm: point-in-polygon
+bool TwoDimensionalDiffractionSolver::isInContour(double x, double y) const
+{
+    int n = m_contourPoints.size();
+    if (n < 3) return false;
+    bool inside = false;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        double xi = m_contourPoints[i].x(), yi = m_contourPoints[i].y();
+        double xj = m_contourPoints[j].x(), yj = m_contourPoints[j].y();
+        if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi))
+            inside = !inside;
+    }
+    return inside;
+}
+
+// Bilinear interpolation for point-cloud eps
+double TwoDimensionalDiffractionSolver::interpolateCloudEps(double x, double y) const
+{
+    const auto &cd = m_cloudData;
+    if (!cd.valid || cd.gridNx < 2 || cd.gridNy < 2 || cd.dx <= 0.0 || cd.dy <= 0.0)
+        return m_epsOuter;
+    if (x < cd.xMin || x > cd.xMax || y < cd.yMin || y > cd.yMax) return m_epsOuter;
+    double fx = (x - cd.xMin) / cd.dx;
+    double fy = (y - cd.yMin) / cd.dy;
+    int ix = std::max(0, std::min((int)fx, cd.gridNx - 2));
+    int iy = std::max(0, std::min((int)fy, cd.gridNy - 2));
+    double tx = fx - ix, ty = fy - iy;
+    if (tx < 0) tx = 0; if (tx > 1) tx = 1;
+    if (ty < 0) ty = 0; if (ty > 1) ty = 1;
+    double v00 = cd.eps[(size_t)iy     * cd.gridNx + ix];
+    double v10 = cd.eps[(size_t)iy     * cd.gridNx + ix + 1];
+    double v01 = cd.eps[(size_t)(iy+1) * cd.gridNx + ix];
+    double v11 = cd.eps[(size_t)(iy+1) * cd.gridNx + ix + 1];
+    return v00*(1-tx)*(1-ty) + v10*tx*(1-ty) + v01*(1-tx)*ty + v11*tx*ty;
+}
+
+// Bilinear interpolation for point-cloud sigma
+double TwoDimensionalDiffractionSolver::interpolateCloudSigma(double x, double y) const
+{
+    const auto &cd = m_cloudData;
+    if (!cd.valid || cd.gridNx < 2 || cd.gridNy < 2 || cd.dx <= 0.0 || cd.dy <= 0.0)
+        return 0.0;
+    if (x < cd.xMin || x > cd.xMax || y < cd.yMin || y > cd.yMax) return 0.0;
+    double fx = (x - cd.xMin) / cd.dx;
+    double fy = (y - cd.yMin) / cd.dy;
+    int ix = std::max(0, std::min((int)fx, cd.gridNx - 2));
+    int iy = std::max(0, std::min((int)fy, cd.gridNy - 2));
+    double tx = fx - ix, ty = fy - iy;
+    if (tx < 0) tx = 0; if (tx > 1) tx = 1;
+    if (ty < 0) ty = 0; if (ty > 1) ty = 1;
+    double v00 = cd.sigma[(size_t)iy     * cd.gridNx + ix];
+    double v10 = cd.sigma[(size_t)iy     * cd.gridNx + ix + 1];
+    double v01 = cd.sigma[(size_t)(iy+1) * cd.gridNx + ix];
+    double v11 = cd.sigma[(size_t)(iy+1) * cd.gridNx + ix + 1];
+    return v00*(1-tx)*(1-ty) + v10*tx*(1-ty) + v01*(1-tx)*ty + v11*tx*ty;
 }
 
 TwoDimensionalDiffractionSolver::ShapeType TwoDimensionalDiffractionSolver::shapeType() const { return m_shapeType; }
@@ -104,14 +325,14 @@ double TwoDimensionalDiffractionSolver::minProfile() const { return m_minProfile
 double TwoDimensionalDiffractionSolver::maxProfile() const { return m_maxProfile; }
 
 QString TwoDimensionalDiffractionSolver::profileTitle() const {
-    if (m_shapeType == Circle && m_kFunction == ByShape) {
+    if (m_inputMode == Manual && m_shapeType == Circle && m_kFunction == ByShape) {
         return "Разность |Аналитическое решение - Численное решение|";
     }
     return "Распределение коэффициента k(eps)";
 }
 
 QString TwoDimensionalDiffractionSolver::absorptionTitle() const {
-    if (m_shapeType == Circle && m_kFunction == ByShape && m_sigma == 0.0) {
+    if (m_inputMode == Manual && m_shapeType == Circle && m_kFunction == ByShape && m_sigma == 0.0) {
         return "Аналитическое решение [В/м]";
     }
     return "Поглощенная энергия [Вт/м³]";
@@ -189,25 +410,33 @@ void TwoDimensionalDiffractionSolver::updateProfilePreview() {
     double dx = 2.0 * m_boundX / nx;
     double dy = 2.0 * m_boundY / ny;
     double minP = 1e9, maxP = -1e9;
-    
+
     for (int iy=0; iy<ny; ++iy) {
         for (int ix=0; ix<nx; ++ix) {
             double x = -m_boundX + (ix + 0.5) * dx;
             double y = -m_boundY + (iy + 0.5) * dy;
             double cur_eps = m_epsOuter;
-            if (isInShape(x, y)) {
-                if (m_kFunction == ByShape) {
-                    cur_eps = m_epsInner;
-                } else if (m_kFunction == LinearGradient) {
-                    double norm_x = (x + m_boundX) / (2.0 * m_boundX);
-                    cur_eps = m_epsOuter + (m_epsInner - m_epsOuter) * norm_x;
-                } else if (m_kFunction == GaussianSpot) {
-                    double scale = (m_shapeType == Circle) ? m_radius : m_shapeWidth / 2.0;
-                    double g = std::exp(-(x*x + y*y) / (scale * scale));
-                    cur_eps = m_epsOuter + (m_epsInner - m_epsOuter) * g;
-                } else if (m_kFunction == PeriodicGrating) {
-                    double val = std::sin(2.0 * M_PI * x / (m_shapeWidth / 4.0));
-                    if (val > 0) cur_eps = m_epsInner;
+
+            if (m_inputMode == CsvContour) {
+                if (isInContour(x, y)) cur_eps = m_epsInner;
+            } else if (m_inputMode == CsvPointCloud) {
+                cur_eps = interpolateCloudEps(x, y);
+            } else {
+                // Manual mode
+                if (isInShape(x, y)) {
+                    if (m_kFunction == ByShape) {
+                        cur_eps = m_epsInner;
+                    } else if (m_kFunction == LinearGradient) {
+                        double norm_x = (x + m_boundX) / (2.0 * m_boundX);
+                        cur_eps = m_epsOuter + (m_epsInner - m_epsOuter) * norm_x;
+                    } else if (m_kFunction == GaussianSpot) {
+                        double scale = (m_shapeType == Circle) ? m_radius : m_shapeWidth / 2.0;
+                        double g = std::exp(-(x*x + y*y) / (scale * scale));
+                        cur_eps = m_epsOuter + (m_epsInner - m_epsOuter) * g;
+                    } else if (m_kFunction == PeriodicGrating) {
+                        double val = std::sin(2.0 * M_PI * x / (m_shapeWidth / 4.0));
+                        if (val > 0) cur_eps = m_epsInner;
+                    }
                 }
             }
             prof[iy*nx + ix] = cur_eps;
@@ -253,7 +482,7 @@ void TwoDimensionalDiffractionSolver::calculate()
         double dx = 2.0 * m_boundX / m_nX;
         double dy = 2.0 * m_boundY / m_nY;
 
-        if (m_shapeType == Circle && m_kFunction == ByShape) {
+        if (m_inputMode == Manual && m_shapeType == Circle && m_kFunction == ByShape) {
             // --- Exact Analytical Mie Series with LUT optimization ---
             int N_terms = std::max(50, (int)(k0 * m_radius) + 30);
             std::vector<std::complex<double>> Bn(N_terms + 1);
@@ -460,45 +689,62 @@ void TwoDimensionalDiffractionSolver::calculate()
                 int ix = i % m_nX; int iy = i / m_nX;
                 double x = -m_boundX + (ix + 0.5) * dx;
                 double y = -m_boundY + (iy + 0.5) * dy;
-                
-                // ЗАДАНИЕ НАЧАЛЬНЫХ УСЛОВИЙ ДЛЯ МАТЕРИАЛОВ (Эффективная диэлектрическая проницаемость)
-                // Выполнение условия непрерывности тангенциальной составляющей напряженности электрического поля
-                // (E_z1 = E_z2) достигается за счет вычисления арифметического среднего диэлектрической проницаемости.
+
                 double cur_eps = 0.0, cur_sig = 0.0;
-                int sub_n = 10;
-                for (int sy = 0; sy < sub_n; ++sy) {
-                    for (int sx = 0; sx < sub_n; ++sx) {
-                        double sub_x = x - dx/2.0 + (sx + 0.5) * dx / sub_n;
-                        double sub_y = y - dy/2.0 + (sy + 0.5) * dy / sub_n;
-                        
-                        double p_eps = m_epsOuter;
-                        double p_sig = 0.0;
-                        if (isInShape(sub_x, sub_y)) {
-                            if (m_kFunction == ByShape) {
-                                p_eps = m_epsInner; p_sig = m_sigma;
-                            } else if (m_kFunction == LinearGradient) {
-                                double norm_x = (sub_x + m_boundX) / (2.0 * m_boundX);
-                                p_eps = m_epsOuter + (m_epsInner - m_epsOuter) * norm_x;
-                                p_sig = m_sigma * norm_x;
-                            } else if (m_kFunction == GaussianSpot) {
-                                double scale = (m_shapeType == Circle) ? m_radius : m_shapeWidth / 2.0;
-                                double g = std::exp(-(sub_x*sub_x + sub_y*sub_y) / (scale * scale));
-                                p_eps = m_epsOuter + (m_epsInner - m_epsOuter) * g;
-                                p_sig = m_sigma * g;
-                            } else if (m_kFunction == PeriodicGrating) {
-                                double val = std::sin(2.0 * M_PI * sub_x / (m_shapeWidth / 4.0));
-                                if (val > 0) { p_eps = m_epsInner; p_sig = m_sigma; }
+
+                if (m_inputMode == CsvPointCloud) {
+                    // For point cloud: direct bilinear interpolation (no subpixel averaging needed,
+                    // the data already encodes the spatial distribution)
+                    cur_eps = interpolateCloudEps(x, y);
+                    cur_sig = interpolateCloudSigma(x, y);
+                } else {
+                    // Manual or CsvContour: subpixel averaging for boundary smoothing
+                    // ЗАДАНИЕ НАЧАЛЬНЫХ УСЛОВИЙ ДЛЯ МАТЕРИАЛОВ (Эффективная диэлектрическая проницаемость)
+                    // Выполнение условия непрерывности тангенциальной составляющей напряженности электрического поля
+                    // (E_z1 = E_z2) достигается за счет вычисления арифметического среднего диэлектрической проницаемости.
+                    int sub_n = 10;
+                    for (int sy = 0; sy < sub_n; ++sy) {
+                        for (int sx = 0; sx < sub_n; ++sx) {
+                            double sub_x = x - dx/2.0 + (sx + 0.5) * dx / sub_n;
+                            double sub_y = y - dy/2.0 + (sy + 0.5) * dy / sub_n;
+
+                            double p_eps = m_epsOuter;
+                            double p_sig = 0.0;
+
+                            if (m_inputMode == CsvContour) {
+                                if (isInContour(sub_x, sub_y)) {
+                                    p_eps = m_epsInner;
+                                    p_sig = m_sigma;
+                                }
+                            } else {
+                                // Manual mode
+                                if (isInShape(sub_x, sub_y)) {
+                                    if (m_kFunction == ByShape) {
+                                        p_eps = m_epsInner; p_sig = m_sigma;
+                                    } else if (m_kFunction == LinearGradient) {
+                                        double norm_x = (sub_x + m_boundX) / (2.0 * m_boundX);
+                                        p_eps = m_epsOuter + (m_epsInner - m_epsOuter) * norm_x;
+                                        p_sig = m_sigma * norm_x;
+                                    } else if (m_kFunction == GaussianSpot) {
+                                        double scale = (m_shapeType == Circle) ? m_radius : m_shapeWidth / 2.0;
+                                        double g = std::exp(-(sub_x*sub_x + sub_y*sub_y) / (scale * scale));
+                                        p_eps = m_epsOuter + (m_epsInner - m_epsOuter) * g;
+                                        p_sig = m_sigma * g;
+                                    } else if (m_kFunction == PeriodicGrating) {
+                                        double val = std::sin(2.0 * M_PI * sub_x / (m_shapeWidth / 4.0));
+                                        if (val > 0) { p_eps = m_epsInner; p_sig = m_sigma; }
+                                    }
+                                }
                             }
+                            cur_eps += p_eps;
+                            cur_sig += p_sig;
                         }
-                        cur_eps += p_eps;
-                        cur_sig += p_sig;
                     }
+                    cur_eps /= (sub_n * sub_n);
+                    cur_sig /= (sub_n * sub_n);
                 }
-                cur_eps /= (sub_n * sub_n);
-                cur_sig /= (sub_n * sub_n);
 
                 profileData[i] = cur_eps;
-
                 temp_eps[i] = cur_eps;
                 temp_sig[i] = cur_sig;
                 double e_val = cur_eps * EPS_0;
