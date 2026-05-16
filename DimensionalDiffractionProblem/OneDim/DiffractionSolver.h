@@ -55,11 +55,17 @@ public:
     Q_PROPERTY(double maxErrorW READ maxErrorW NOTIFY resultsComputed)
     Q_PROPERTY(double averageErrorU READ averageErrorU NOTIFY resultsComputed)
     Q_PROPERTY(double averageErrorW READ averageErrorW NOTIFY resultsComputed)
+    Q_PROPERTY(double l2ErrorU READ l2ErrorU NOTIFY resultsComputed)
+    Q_PROPERTY(double l2ErrorW READ l2ErrorW NOTIFY resultsComputed)
+    Q_PROPERTY(double relativeErrorU READ relativeErrorU NOTIFY resultsComputed)
+    Q_PROPERTY(double relativeErrorW READ relativeErrorW NOTIFY resultsComputed)
+    Q_PROPERTY(bool isDebugBuild READ isDebugBuild CONSTANT)
 
     Q_PROPERTY(double reflection READ reflection NOTIFY resultsComputed)
     Q_PROPERTY(double transmission READ transmission NOTIFY resultsComputed)
     Q_PROPERTY(double powerLoss READ powerLoss NOTIFY resultsComputed)
     Q_PROPERTY(double residual READ residual NOTIFY resultsComputed)
+    Q_PROPERTY(bool energyConserved READ energyConserved NOTIFY resultsComputed)
 
 public:
 
@@ -103,14 +109,26 @@ public:
     double maxErrorW() const;
     double averageErrorU() const;
     double averageErrorW() const;
+    double l2ErrorU() const;
+    double l2ErrorW() const;
+    double relativeErrorU() const;
+    double relativeErrorW() const;
+    bool isDebugBuild() const;
 
     double reflection() const;
     double transmission() const;
     double powerLoss() const;
     double residual() const;
+    bool energyConserved() const;
 
     // Call from QML passing the series for fast data population
     Q_INVOKABLE void solveAndPlot(QAbstractSeries *seriesNumU, QAbstractSeries *seriesExactU, QAbstractSeries *seriesNumW, QAbstractSeries *seriesExactW, QAbstractSeries *seriesExtremaU, QAbstractSeries *seriesExtremaW, QAbstractSeries *seriesNumP, QAbstractSeries *seriesNumK);
+
+    // Convergence study (debug only): runs the solver for n_points grid sizes
+    // (n_inner) spread between n_min and n_max and returns a list
+    // [{n, l2ErrorU, maxErrorU, l2ErrorW, maxErrorW, residual}, ...]. Restores
+    // the original n_inner on exit.
+    Q_INVOKABLE QVariantList computeConvergenceData(int n_min, int n_max, int n_points);
 
 signals:
     void profileChanged();
@@ -149,6 +167,10 @@ private:
     double m_maxErrorW;
     double m_averageErrorU;
     double m_averageErrorW;
+    double m_l2ErrorU = 0.0;
+    double m_l2ErrorW = 0.0;
+    double m_relativeErrorU = 0.0;
+    double m_relativeErrorW = 0.0;
 
     double m_reflection;
     double m_transmission;

@@ -9,8 +9,9 @@
 #endif
 
 #include <QVariantMap>
+#include <QVariantList>
 
-const double C_LIGHT = 5e+5;
+const double C_LIGHT = 3e+8;
 const double MU_0 = 4.0 * M_PI * 1e-7;
 const double EPS_0 = 8.8541878128e-12;
 
@@ -203,11 +204,23 @@ double DiffractionSolver::maxErrorU() const { return m_maxErrorU; }
 double DiffractionSolver::maxErrorW() const { return m_maxErrorW; }
 double DiffractionSolver::averageErrorU() const { return m_averageErrorU; }
 double DiffractionSolver::averageErrorW() const { return m_averageErrorW; }
+double DiffractionSolver::l2ErrorU() const { return m_l2ErrorU; }
+double DiffractionSolver::l2ErrorW() const { return m_l2ErrorW; }
+double DiffractionSolver::relativeErrorU() const { return m_relativeErrorU; }
+double DiffractionSolver::relativeErrorW() const { return m_relativeErrorW; }
+bool DiffractionSolver::isDebugBuild() const {
+#ifdef NDEBUG
+    return false;
+#else
+    return true;
+#endif
+}
 
 double DiffractionSolver::reflection() const { return m_reflection; }
 double DiffractionSolver::transmission() const { return m_transmission; }
 double DiffractionSolver::powerLoss() const { return m_powerLoss; }
 double DiffractionSolver::residual() const { return m_residual; }
+bool DiffractionSolver::energyConserved() const { return std::abs(m_residual) < 5e-3; }
 
 double DiffractionSolver::getK0() const { return m_omega / C_LIGHT; }
 
@@ -302,10 +315,12 @@ DiffractionSolver::solveGauss(std::vector<std::vector<std::complex<double>>> A,
     }
   }
 
-  for (size_t col = 0; col < n; col++) {
-    size_t selected_row = col;
+  // The trailing-update loop dominates O(N^3) cost — parallelise it.
+  const long long N = static_cast<long long>(n);
+  for (long long col = 0; col < N; col++) {
+    long long selected_row = col;
     double max_val = std::abs(A[col][col]);
-    for (size_t row = col + 1; row < n; row++) {
+    for (long long row = col + 1; row < N; row++) {
       double abs_val = std::abs(A[row][col]);
       if (abs_val > max_val) {
         max_val = abs_val;
@@ -322,11 +337,15 @@ DiffractionSolver::solveGauss(std::vector<std::vector<std::complex<double>>> A,
       std::swap(b[col], b[selected_row]);
     }
 
-    for (size_t row = col + 1; row < n; row++) {
-      std::complex<double> factor = A[row][col] / A[col][col];
+    const std::complex<double> diag = A[col][col];
+    #pragma omp parallel for schedule(static)
+    for (long long row = col + 1; row < N; row++) {
+      std::complex<double> factor = A[row][col] / diag;
       b[row] -= factor * b[col];
-      for (size_t j = col; j < n; j++) {
-        A[row][j] -= factor * A[col][j];
+      std::complex<double> *Arow = A[row].data();
+      const std::complex<double> *Acol = A[col].data();
+      for (long long j = col; j < N; j++) {
+        Arow[j] -= factor * Acol[j];
       }
     }
   }
@@ -439,6 +458,12 @@ void DiffractionSolver::solveAndPlot(
     m_maxErrorU = 0.0;
     m_averageErrorU = 0.0;
     m_averageErrorW = 0.0;
+    m_l2ErrorU = 0.0;
+    m_l2ErrorW = 0.0;
+    m_relativeErrorU = 0.0;
+    m_relativeErrorW = 0.0;
+    double sumU2 = 0.0, sumExactU2 = 0.0;
+    double sumW2 = 0.0, sumExactW2 = 0.0;
 
     if (m_hasAnalytic) {
       double omega = m_omega;
@@ -457,10 +482,8 @@ void DiffractionSolver::solveAndPlot(
                 std::exp(i_unit * m_k0 * (m_a + m_b)) *
                 std::sin(k1 * (m_a - m_b));
 
-      m_reflection =
-          std::norm(A_coeff) * 4.0 * m_k0 *
-          m_k0; // Multiply by |2ik0|^2 to match incident wave normalization
-      m_transmission = std::norm(B_coeff) * 4.0 * m_k0 * m_k0;
+      // (R, T теперь считаются через поток Пойнтинга после if/else —
+      // единообразно для всех профилей k(x), независимо от наличия аналитики.)
 
       std::complex<double> phase_C = std::exp(i_unit * (m_k0 * m_b - k1 * m_b));
       std::complex<double> phase_D = std::exp(i_unit * (m_k0 * m_b + k1 * m_b));
@@ -484,20 +507,72 @@ void DiffractionSolver::solveAndPlot(
         if (err > m_maxErrorU)
           m_maxErrorU = err;
         m_averageErrorU += err;
+        sumU2 += err * err;
+        sumExactU2 += std::norm(u_exact_total[i]);
       }
       if (N_total > 0)
         m_averageErrorU /= N_total;
+      const double mean_dx_total = (N_total > 1)
+          ? (xm_total.back() - xm_total.front()) / (N_total - 1)
+          : 0.0;
+      m_l2ErrorU = std::sqrt(sumU2 * mean_dx_total);
+      m_relativeErrorU = (sumExactU2 > 0.0)
+          ? std::sqrt(sumU2 / sumExactU2) : 0.0;
+    }
+
+    // =====================================================================
+    //  Закон сохранения энергии через поток вектора Пойнтинга на границах
+    // =====================================================================
+    // Время-усреднённая магнитуда вектора Пойнтинга в 1D (TE-поляризация,
+    // конвенция e^{-iωt}) для одной компоненты поля u(x) = E_y(x):
+    //     S(x) = (1/(2 ω μ₀)) · Im( u*(x) · u'(x) )
+    //
+    // Знак: S > 0 — поток в направлении +x.
+    //
+    // Вне поглощающего слоя слева (x < a):
+    //   u(x) = u_inc(x) + u_refl(x), где u_refl расходится в −x;
+    //   S(x_left) = S_inc − |S_refl|     (нетто-поток ВНУТРЬ слоя слева).
+    // Вне слоя справа (x > b):
+    //   u(x) = u_trans(x), расходится в +x;
+    //   S(x_right) = S_trans             (поток ВОН из слоя справа).
+    //
+    // Падающая волна u_inc(x) = exp(i k₀ (x − c)) / (2 i k₀) даёт
+    //   Im(u_inc* · u_inc') = 1/(4 k₀),  следовательно
+    //   S_inc = (1/(2 ω μ₀)) · 1/(4 k₀) = 1/(8 ω μ₀ k₀).
+    //
+    // Безразмерные отношения (множитель 1/(2 ω μ₀) сокращается):
+    //   R = 1 − Im(u_L* · u'_L) / (1/(4 k₀))    — доля отражённого
+    //   T =     Im(u_R* · u'_R) / (1/(4 k₀))    — доля прошедшего
+    //   P = P_abs / S_inc                        — доля поглощённого
+    //
+    // Поглощение P_abs = ∫_a^b ½ σ(x) |u(x)|² dx считается ниже
+    // (m_powerLoss), что корректно учитывает любые σ(x) ≠ 0 (биоткани,
+    // ступенчатые профили, и т. п.).
+    //
+    // Закон сохранения:  R + T + P = 1.  Невязка |1 − R − T − P| есть
+    // ошибка дискретизации квадратурной схемы и численного дифференцирования.
+    if (N_total >= 3) {
+      // 3-точечные односторонние разности на границах сетки — порядок O(h²).
+      const double hL_step = xm_total[1] - xm_total[0];
+      const double hR_step = xm_total[N_total - 1] - xm_total[N_total - 2];
+      const std::complex<double> uL_val = u_num_total.front();
+      const std::complex<double> uR_val = u_num_total.back();
+      const std::complex<double> uL_der =
+          (-1.5 * u_num_total[0] + 2.0 * u_num_total[1]
+           - 0.5 * u_num_total[2]) / hL_step;
+      const std::complex<double> uR_der =
+          ( 1.5 * u_num_total[N_total - 1]
+           - 2.0 * u_num_total[N_total - 2]
+           + 0.5 * u_num_total[N_total - 3]) / hR_step;
+      const double imL_flux = std::imag(std::conj(uL_val) * uL_der);
+      const double imR_flux = std::imag(std::conj(uR_val) * uR_der);
+      const double imIncidentFlux = 1.0 / (4.0 * m_k0);
+      m_reflection   = 1.0 - imL_flux / imIncidentFlux;
+      m_transmission =       imR_flux / imIncidentFlux;
     } else {
-      // Find numerical reflection and transmission from edges
-      std::complex<double> i_unit(0.0, 1.0);
-      std::complex<double> A_inc =
-          std::exp(i_unit * m_k0 * (m_a - m_c)) / (2.0 * i_unit * m_k0);
-      std::complex<double> B_num =
-          u_num_total.back() * std::exp(-i_unit * m_k0 * xm_total.back());
-      std::complex<double> A_num = (u_num_total.front() - A_inc) *
-                                   std::exp(i_unit * m_k0 * xm_total.front());
-      m_reflection = std::norm(A_num) * 4.0 * m_k0 * m_k0;
-      m_transmission = std::norm(B_num) * 4.0 * m_k0 * m_k0;
+      // Деградированная сетка — недостаточно точек для 3-точечной разности.
+      m_reflection = 0.0;
+      m_transmission = 0.0;
     }
 
     // Setup QtCharts points arrays
@@ -642,9 +717,17 @@ void DiffractionSolver::solveAndPlot(
         if (err > m_maxErrorW)
           m_maxErrorW = err;
         m_averageErrorW += err;
+        sumW2 += err * err;
+        sumExactW2 += w_exact_total[i] * w_exact_total[i];
       }
       if (N_total > 0)
         m_averageErrorW /= N_total;
+      const double mean_dx_w = (N_total > 1)
+          ? (xm_total.back() - xm_total.front()) / (N_total - 1)
+          : 0.0;
+      m_l2ErrorW = std::sqrt(sumW2 * mean_dx_w);
+      m_relativeErrorW = (sumExactW2 > 0.0)
+          ? std::sqrt(sumW2 / sumExactW2) : 0.0;
     }
 
     // Apply data to the series passed from QML
@@ -697,4 +780,72 @@ void DiffractionSolver::solveAndPlot(
   } catch (const std::exception &e) {
     emit calculationError(QString::fromLocal8Bit(e.what()));
   }
+}
+
+// Convergence study (debug only): for several values of n_inner from n_min to
+// n_max (logarithmic spacing), run solveAndPlot without chart series and
+// collect L²/max errors of the field and the energy density. Returns
+// [{n, l2ErrorU, maxErrorU, l2ErrorW, maxErrorW, residual}, ...] (plus
+// optional meta entry with skipped count). The original n_inner is restored
+// before returning, and a final solve is issued to refresh internal state.
+QVariantList DiffractionSolver::computeConvergenceData(int n_min, int n_max,
+                                                       int n_points) {
+  QVariantList result;
+#ifdef NDEBUG
+  Q_UNUSED(n_min);
+  Q_UNUSED(n_max);
+  Q_UNUSED(n_points);
+  return result;
+#else
+  if (!m_hasAnalytic) return result;
+  if (n_points < 2 || n_min < 4 || n_max <= n_min) return result;
+
+  const int savedNInner = m_nInner;
+  int skipped = 0;
+
+  const double lo = std::log(static_cast<double>(n_min));
+  const double hi = std::log(static_cast<double>(n_max));
+  for (int p = 0; p < n_points; ++p) {
+    double t = (n_points > 1) ? double(p) / (n_points - 1) : 0.0;
+    int n = static_cast<int>(std::round(std::exp(lo + t * (hi - lo))));
+    n = std::max(4, n);
+    m_nInner = n;
+    try {
+      // Run solver without chart series — we only need scalar metrics.
+      solveAndPlot(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                   nullptr, nullptr);
+      QVariantMap pt;
+      pt["n"] = n;
+      pt["l2ErrorU"] = m_l2ErrorU;
+      pt["maxErrorU"] = m_maxErrorU;
+      pt["l2ErrorW"] = m_l2ErrorW;
+      pt["maxErrorW"] = m_maxErrorW;
+      pt["residual"] = std::abs(m_residual);
+      result.append(pt);
+    } catch (...) {
+      ++skipped;
+    }
+  }
+
+  if (skipped > 0) {
+    QVariantMap meta;
+    meta["__meta__"] = true;
+    meta["attempted"] = n_points;
+    meta["skipped"] = skipped;
+    result.append(meta);
+  }
+
+  // Restore the user's original n_inner and do one final scalar pass to
+  // refresh the displayed metrics. Chart series are owned by QML and were not
+  // touched during the loop, so they remain consistent with the user's last
+  // explicit calculation.
+  m_nInner = savedNInner;
+  try {
+    solveAndPlot(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                 nullptr);
+  } catch (...) {
+    // ignore — won't happen in practice
+  }
+  return result;
+#endif
 }

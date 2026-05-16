@@ -16,6 +16,12 @@ ApplicationWindow {
 
     property bool hasCalculated: false
 
+    // Видимость серий на графиках (управляется из меню «Настройки отображения»)
+    property bool showFieldU:      true
+    property bool showProfileK:    true
+    property bool showEnergyW:     true
+    property bool showAbsorptionP: true
+
     DiffractionSolver {
         id: solver
     }
@@ -35,38 +41,99 @@ ApplicationWindow {
 
     Dialog {
         id: errorsDialog
-        title: "Анализ погрешностей"
+        title: "Метрики погрешности"
         standardButtons: Dialog.Close
         x: Math.round((mainWindow.width - width) / 2)
         y: Math.round((mainWindow.height - height) / 2)
-        width: 400
-        
+        width: 480
+
         ColumnLayout {
             spacing: 10
             anchors.fill: parent
-            
-            Label { text: "Ошибки (численное vs аналитическое решение):"; font.bold: true }
-            
+
+            Label {
+                text: "Сравнение численного и аналитического решений"
+                font.bold: true
+                font.pixelSize: 14
+            }
+
+            Label {
+                text: "Сетка n_inner = " + solver.nInner +
+                      "   (всего узлов: " + (solver.nLeft + solver.nInner + solver.nRight) + ")"
+                color: "#666"
+            }
+
+            Label { text: "Поле u(x):"; font.bold: true; Layout.topMargin: 6 }
             GridLayout {
                 columns: 2
                 columnSpacing: 15
-                rowSpacing: 5
-                
-                Label { text: "Макс. ошибка |u(x)|:" }
+                rowSpacing: 4
+                Layout.leftMargin: 10
+
+                Label { text: "Максимум ‖u_num − u_ex‖∞:" }
                 Label { text: solver.maxErrorU.toExponential(4); color: "#d32f2f" }
-                
-                Label { text: "Ср. ошибка |u(x)|:" }
+
+                Label { text: "Среднее |u_num − u_ex|:" }
                 Label { text: solver.averageErrorU.toExponential(4); color: "#d32f2f" }
-                
-                Label { text: "Макс. ошибка w(x):" }
-                Label { text: solver.maxErrorW.toExponential(4); color: "#d32f2f" }
-                
-                Label { text: "Ср. ошибка w(x):" }
-                Label { text: solver.averageErrorW.toExponential(4); color: "#d32f2f" }
+
+                Label { text: "L² ‖u_num − u_ex‖₂:" }
+                Label { text: solver.l2ErrorU.toExponential(4); color: "#d32f2f" }
+
+                Label { text: "Относительная L²:" }
+                Label { text: solver.relativeErrorU.toExponential(4); color: "#d32f2f" }
             }
-            
+
+            Label { text: "Плотность энергии w(x):"; font.bold: true; Layout.topMargin: 8 }
+            GridLayout {
+                columns: 2
+                columnSpacing: 15
+                rowSpacing: 4
+                Layout.leftMargin: 10
+
+                Label { text: "Максимум ‖w_num − w_ex‖∞:" }
+                Label { text: solver.maxErrorW.toExponential(4); color: "#d32f2f" }
+
+                Label { text: "Среднее |w_num − w_ex|:" }
+                Label { text: solver.averageErrorW.toExponential(4); color: "#d32f2f" }
+
+                Label { text: "L² ‖w_num − w_ex‖₂:" }
+                Label { text: solver.l2ErrorW.toExponential(4); color: "#d32f2f" }
+
+                Label { text: "Относительная L²:" }
+                Label { text: solver.relativeErrorW.toExponential(4); color: "#d32f2f" }
+            }
+
+            Label { text: "Закон сохранения энергии:"; font.bold: true; Layout.topMargin: 8 }
+            GridLayout {
+                columns: 2
+                columnSpacing: 15
+                rowSpacing: 4
+                Layout.leftMargin: 10
+
+                Label { text: "Коэффициент отражения R:" }
+                Label { text: solver.reflection.toExponential(4) }
+
+                Label { text: "Коэффициент прохождения T:" }
+                Label { text: solver.transmission.toExponential(4) }
+
+                Label { text: "Поглощённая мощность P:" }
+                Label { text: solver.powerLoss.toExponential(4) }
+
+                Label { text: "|1 − R − T − P| (невязка):" }
+                Label {
+                    text: solver.residual.toExponential(4)
+                    color: solver.energyConserved ? "#2e7d32" : "#d32f2f"
+                    font.bold: true
+                }
+            }
+
             Item { Layout.fillHeight: true }
         }
+    }
+
+    OneDimConvergencePlotDialog {
+        id: convergenceDialog
+        solver: solver
     }
 
     header: ToolBar {
@@ -152,22 +219,79 @@ ApplicationWindow {
                         checked: false
                         id: menuExtremaCheck
                     }
+
+                    MenuSeparator {}
+
+                    Label {
+                        text: "  Видимость серий:"
+                        font.bold: true
+                        color: "#666"
+                        leftPadding: 8
+                        topPadding: 4
+                        bottomPadding: 2
+                    }
+
+                    MenuItem {
+                        text: "Поле u(x)"
+                        checkable: true
+                        checked: showFieldU
+                        onTriggered: showFieldU = !showFieldU
+                    }
+                    MenuItem {
+                        text: "Профиль среды k(x)"
+                        checkable: true
+                        checked: showProfileK
+                        onTriggered: showProfileK = !showProfileK
+                    }
+                    MenuItem {
+                        text: "Плотность энергии w(x)"
+                        checkable: true
+                        checked: showEnergyW
+                        onTriggered: showEnergyW = !showEnergyW
+                    }
+                    MenuItem {
+                        text: "Поглощение P(x)"
+                        checkable: true
+                        checked: showAbsorptionP
+                        onTriggered: showAbsorptionP = !showAbsorptionP
+                    }
                 }
             }
 
             ToolSeparator { visible: solver.hasAnalytic }
 
             ToolButton {
-                text: "Анализ погрешностей"
+                text: "Метрики погрешности"
                 visible: solver.hasAnalytic
                 onClicked: errorsDialog.open()
             }
 
+            ToolButton {
+                text: "График сходимости"
+                visible: solver.isDebugBuild && solver.hasAnalytic
+                onClicked: convergenceDialog.show()
+            }
+
             Item { Layout.fillWidth: true }
-            
+
+            // ── Индикатор закона сохранения энергии ──
             Label {
-                text: Math.abs(solver.residual) < 5e-3 ? "✅ Баланс энергии" : "❌ Ошибка баланса"
+                id: energyLabel
+                visible: hasCalculated
+                text: solver.energyConserved
+                      ? "✓ Энергия сохраняется (невязка " + (solver.residual * 100).toFixed(2) + "%)"
+                      : "✗ Нарушение закона сохранения (невязка " + (solver.residual * 100).toFixed(2) + "%)"
+                color: solver.energyConserved ? "#2e7d32" : "#d32f2f"
+                font.bold: true
                 Layout.rightMargin: 10
+
+                HoverHandler { id: energyHover }
+                ToolTip.visible: energyHover.hovered
+                ToolTip.delay: 400
+                ToolTip.text: "R    = " + solver.reflection.toExponential(3)   + "\n" +
+                              "T    = " + solver.transmission.toExponential(3) + "\n" +
+                              "P    = " + solver.powerLoss.toExponential(3)    + "\n" +
+                              "|1 − R − T − P| = " + solver.residual.toExponential(3)
             }
         }
     }
@@ -185,7 +309,10 @@ ApplicationWindow {
 
             ChartView {
                 id: chartField
-                title: "Поле u(x) и Профиль среды k(x)"
+                title: showFieldU && showProfileK ? "Поле u(x) и Профиль среды k(x)"
+                       : showFieldU              ? "Поле u(x)"
+                       : showProfileK            ? "Профиль среды k(x)"
+                                                 : "(серии скрыты)"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 backgroundColor: "#ffffff"
@@ -196,8 +323,22 @@ ApplicationWindow {
                 antialiasing: true
                 
                 ValueAxis { id: axisXField; titleText: "x, м"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYField; titleText: "u"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYK; titleText: "k(x)"; labelsColor: "#333333"; gridLineColor: "#f0f0f0"; color: "#333333" }
+                ValueAxis {
+                    id: axisYField
+                    titleText: "u"
+                    labelsColor: "#333333"
+                    gridLineColor: "#e0e0e0"
+                    color: "#333333"
+                    visible: showFieldU
+                }
+                ValueAxis {
+                    id: axisYK
+                    titleText: "k(x)"
+                    labelsColor: "#333333"
+                    gridLineColor: "#f0f0f0"
+                    color: "#333333"
+                    visible: showProfileK
+                }
 
                 LineSeries {
                     id: seriesNumU
@@ -205,6 +346,7 @@ ApplicationWindow {
                     color: "#0d6efd"
                     width: 2
                     axisX: axisXField; axisY: axisYField
+                    visible: showFieldU
                     onHovered: (point, state) => showTooltip(chartField, this, point, state)
                 }
                 LineSeries {
@@ -214,7 +356,7 @@ ApplicationWindow {
                     width: 2
                     style: Qt.DashLine
                     axisX: axisXField; axisY: axisYField
-                    visible: solver.hasAnalytic
+                    visible: showFieldU && solver.hasAnalytic
                     onHovered: (point, state) => showTooltip(chartField, this, point, state)
                 }
                 ScatterSeries {
@@ -223,7 +365,7 @@ ApplicationWindow {
                     color: "#000000"
                     markerSize: 8
                     axisX: axisXField; axisY: axisYField
-                    visible: menuExtremaCheck.checked
+                    visible: showFieldU && menuExtremaCheck.checked
                     borderColor: "white"
                     borderWidth: 2
                     onHovered: (point, state) => showTooltip(chartField, this, point, state, "u(x) ЭКСТРЕМУМ")
@@ -234,13 +376,17 @@ ApplicationWindow {
                     color: "#6c757d"
                     width: 2
                     axisX: axisXField; axisYRight: axisYK
+                    visible: showProfileK
                     onHovered: (point, state) => showTooltip(chartField, this, point, state, "k(x)")
                 }
             }
 
             ChartView {
                 id: chartEnergy
-                title: "Плотность энергии w(x) и Поглощение P(x)"
+                title: showEnergyW && showAbsorptionP ? "Плотность энергии w(x) и Поглощение P(x)"
+                       : showEnergyW                  ? "Плотность энергии w(x)"
+                       : showAbsorptionP              ? "Поглощение P(x)"
+                                                     : "(серии скрыты)"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 backgroundColor: "#ffffff"
@@ -251,8 +397,22 @@ ApplicationWindow {
                 antialiasing: true
                 
                 ValueAxis { id: axisXEnergy; titleText: "x, м"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYEnergy; titleText: "w"; labelsColor: "#333333"; gridLineColor: "#e0e0e0"; color: "#333333" }
-                ValueAxis { id: axisYP; titleText: "P"; labelsColor: "#333333"; gridLineColor: "#f0f0f0"; color: "#333333" }
+                ValueAxis {
+                    id: axisYEnergy
+                    titleText: "w"
+                    labelsColor: "#333333"
+                    gridLineColor: "#e0e0e0"
+                    color: "#333333"
+                    visible: showEnergyW
+                }
+                ValueAxis {
+                    id: axisYP
+                    titleText: "P"
+                    labelsColor: "#333333"
+                    gridLineColor: "#f0f0f0"
+                    color: "#333333"
+                    visible: showAbsorptionP
+                }
 
                 LineSeries {
                     id: seriesNumW
@@ -260,6 +420,7 @@ ApplicationWindow {
                     color: "#198754"
                     width: 2
                     axisX: axisXEnergy; axisY: axisYEnergy
+                    visible: showEnergyW
                     onHovered: (point, state) => showTooltip(chartEnergy, this, point, state)
                 }
                 LineSeries {
@@ -269,7 +430,7 @@ ApplicationWindow {
                     width: 2
                     style: Qt.DashLine
                     axisX: axisXEnergy; axisY: axisYEnergy
-                    visible: solver.hasAnalytic
+                    visible: showEnergyW && solver.hasAnalytic
                     onHovered: (point, state) => showTooltip(chartEnergy, this, point, state)
                 }
                 ScatterSeries {
@@ -278,7 +439,7 @@ ApplicationWindow {
                     color: "#198754"
                     markerSize: 8
                     axisX: axisXEnergy; axisY: axisYEnergy
-                    visible: menuExtremaCheck.checked
+                    visible: showEnergyW && menuExtremaCheck.checked
                     borderColor: "white"
                     borderWidth: 2
                     onHovered: (point, state) => showTooltip(chartEnergy, this, point, state, "w(x) ЭКСТРЕМУМ")
@@ -289,6 +450,7 @@ ApplicationWindow {
                     color: "#dc3545"
                     width: 2
                     axisX: axisXEnergy; axisYRight: axisYP
+                    visible: showAbsorptionP
                     onHovered: (point, state) => showTooltip(chartEnergy, this, point, state, "P(x)")
                 }
             }

@@ -44,6 +44,11 @@ set(PROJECT_SOURCES
     TwoDim/HeatmapImageProvider.cpp
 )
 
+# Windows .exe icon (only if app_icon.ico exists next to app_icon.rc)
+if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icons/app_icon.ico")
+    list(APPEND PROJECT_SOURCES icons/app_icon.rc)
+endif()
+
 if(QT_VERSION VERSION_LESS 5.15)
     qt5_add_resources(PROJECT_SOURCES qml.qrc)
 elseif(QT_VERSION VERSION_LESS 6.2)
@@ -61,8 +66,11 @@ if(QT_VERSION VERSION_GREATER_EQUAL 6.2)
             main.qml
             OneDim/OneDimMain.qml
             OneDim/OneDimParametersDialog.qml
+            OneDim/OneDimConvergencePlotDialog.qml
             TwoDim/TwoDimMain.qml
             TwoDim/TwoDimParametersDialog.qml
+            TwoDim/ErrorMetricsDialog.qml
+            TwoDim/ConvergencePlotDialog.qml
         RESOURCES
             icons/app_icon.svg
     )

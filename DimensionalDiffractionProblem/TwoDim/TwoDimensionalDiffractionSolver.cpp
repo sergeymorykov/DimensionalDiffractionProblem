@@ -4,6 +4,8 @@
 #include <vector>
 #include <complex>
 #include <algorithm>
+#include <stdexcept>
+#include <utility>
 #include <QImage>
 #include <omp.h>
 #include <QtConcurrent>
@@ -12,6 +14,8 @@
 #include <QTextStream>
 #include <QUrl>
 #include <QFileInfo>
+#include <QVariantMap>
+#include <QVariantList>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -37,7 +41,7 @@ const double EPS_0 = 8.8541878128e-12;
 
 TwoDimensionalDiffractionSolver::TwoDimensionalDiffractionSolver(QObject *parent)
     : QObject(parent), m_radius(1.0), m_epsInner(4.0), m_epsOuter(1.0), m_sigma(0.0), m_frequency(3e8),
-      m_boundX(2.0), m_boundY(2.0), m_nX(400), m_nY(400), m_amplitude(1.0), m_isCalculating(false),
+      m_boundX(2.0), m_boundY(2.0), m_nX(100), m_nY(100), m_amplitude(1.0), m_isCalculating(false),
       m_minField(0.0), m_maxField(1.0), m_minEnergy(0.0), m_maxEnergy(1.0),
       m_minAbsorption(0.0), m_maxAbsorption(1.0), m_minProfile(0.0), m_maxProfile(1.0),
       m_shapeType(Circle), m_kFunction(ByShape), m_shapeWidth(1.0), m_shapeHeight(0.5), m_rotationAngle(0.0),
@@ -324,17 +328,39 @@ double TwoDimensionalDiffractionSolver::maxAbsorption() const { return m_maxAbso
 double TwoDimensionalDiffractionSolver::minProfile() const { return m_minProfile; }
 double TwoDimensionalDiffractionSolver::maxProfile() const { return m_maxProfile; }
 
+double TwoDimensionalDiffractionSolver::sigmaExt() const   { return m_sigmaExt; }
+double TwoDimensionalDiffractionSolver::sigmaScat() const  { return m_sigmaScat; }
+double TwoDimensionalDiffractionSolver::sigmaAbs() const   { return m_sigmaAbs; }
+double TwoDimensionalDiffractionSolver::energyResidual() const { return m_energyResidual; }
+bool   TwoDimensionalDiffractionSolver::energyConserved() const { return m_energyConserved; }
+double TwoDimensionalDiffractionSolver::l2Error() const    { return m_l2Error; }
+double TwoDimensionalDiffractionSolver::maxError() const   { return m_maxError; }
+double TwoDimensionalDiffractionSolver::meanError() const  { return m_meanError; }
+double TwoDimensionalDiffractionSolver::relativeError() const { return m_relativeError; }
+bool   TwoDimensionalDiffractionSolver::hasErrorData() const  { return m_hasErrorData; }
+bool   TwoDimensionalDiffractionSolver::isDebugBuild() const  {
+#ifdef NDEBUG
+    return false;
+#else
+    return true;
+#endif
+}
+
 QString TwoDimensionalDiffractionSolver::profileTitle() const {
+#ifndef NDEBUG
     if (m_inputMode == Manual && m_shapeType == Circle && m_kFunction == ByShape) {
         return "Разность |Аналитическое решение - Численное решение|";
     }
+#endif
     return "Распределение коэффициента k(eps)";
 }
 
 QString TwoDimensionalDiffractionSolver::absorptionTitle() const {
+#ifndef NDEBUG
     if (m_inputMode == Manual && m_shapeType == Circle && m_kFunction == ByShape && m_sigma == 0.0) {
         return "Аналитическое решение [В/м]";
     }
+#endif
     return "Поглощенная энергия [Вт/м³]";
 }
 
@@ -366,6 +392,62 @@ static std::complex<double> complexBesselJ(int n, std::complex<double> z) {
 // Helper: complex derivative
 static std::complex<double> complexBesselJPrime(int n, std::complex<double> z) {
     return 0.5 * (complexBesselJ(n - 1, z) - complexBesselJ(n + 1, z));
+}
+
+// Hankel functions of the first kind, real argument >= 0.
+//   H_0^(1)(z) = J_0(z) + i Y_0(z),  H_1^(1)(z) = J_1(z) + i Y_1(z).
+// Logarithmic singularity at z = 0 is suppressed by a tiny floor — the
+// diagonal element of the VIE matrix is computed analytically (Richmond
+// regularisation), so this fallback is only a guard against accidental zero
+// argument.
+static std::complex<double> hankel0_real(double z) {
+    if (z < 1e-15) z = 1e-15;
+    return std::complex<double>(std::cyl_bessel_j(0, z),
+                                std::cyl_neumann(0, z));
+}
+static std::complex<double> hankel1_real(double z) {
+    if (z < 1e-15) z = 1e-15;
+    return std::complex<double>(std::cyl_bessel_j(1, z),
+                                std::cyl_neumann(1, z));
+}
+
+// Dense Gaussian elimination with partial pivoting for a complex linear
+// system (I - K) u = u0. The trailing-update loop (the inner triple) is
+// parallelised across rows via OpenMP — that's where ~95% of the O(N^3)
+// work lives, and the rows are independent within a single column-step.
+static std::vector<std::complex<double>>
+solveGaussDense(std::vector<std::vector<std::complex<double>>> A,
+                std::vector<std::complex<double>> b) {
+    const long long n = static_cast<long long>(A.size());
+    if (n == 0) return {};
+    for (long long col = 0; col < n; ++col) {
+        long long piv = col;
+        double maxv = std::abs(A[col][col]);
+        for (long long row = col + 1; row < n; ++row) {
+            double v = std::abs(A[row][col]);
+            if (v > maxv) { maxv = v; piv = row; }
+        }
+        if (maxv < 1e-14)
+            throw std::runtime_error("VIE matrix is singular");
+        if (piv != col) { std::swap(A[col], A[piv]); std::swap(b[col], b[piv]); }
+        const std::complex<double> diag = A[col][col];
+        #pragma omp parallel for schedule(static)
+        for (long long row = col + 1; row < n; ++row) {
+            std::complex<double> f = A[row][col] / diag;
+            b[row] -= f * b[col];
+            std::complex<double> *Arow = A[row].data();
+            const std::complex<double> *Acol = A[col].data();
+            for (long long j = col; j < n; ++j) Arow[j] -= f * Acol[j];
+        }
+    }
+    std::vector<std::complex<double>> x(n);
+    for (long long i = n - 1; i >= 0; --i) {
+        std::complex<double> s = b[i];
+        const std::complex<double> *Ai = A[i].data();
+        for (long long j = i + 1; j < n; ++j) s -= Ai[j] * x[j];
+        x[i] = s / A[i][i];
+    }
+    return x;
 }
 
 // Colormap mapping (Jet-like)
@@ -465,351 +547,375 @@ void TwoDimensionalDiffractionSolver::updateProfilePreview() {
 void TwoDimensionalDiffractionSolver::calculate()
 {
     try {
-        double omega = 2.0 * M_PI * m_frequency;
-        double k0 = omega / C_LIGHT;
-        double k1_real = k0 * std::sqrt(m_epsOuter);
-        std::complex<double> k1(k1_real, 0.0); 
-        std::complex<double> k2_sq_const = std::complex<double>(k0 * k0 * m_epsInner, omega * MU_0 * m_sigma);
-        std::complex<double> k2_const = std::sqrt(k2_sq_const);
-        std::complex<double> i_unit(0, 1);
-        double W1_A0 = m_amplitude;
+        // Reset per-call output flags. Anything set inside the try body will
+        // remain false if we throw before that point — important for the
+        // convergence loop, which treats m_hasErrorData as success indicator.
+        m_hasErrorData = false;
+        // ====================================================================
+        // 2D scattering by an inhomogeneous penetrable body solved via the
+        // Volume Integral Equation (Lippmann-Schwinger / Fredholm of 2nd kind):
+        //
+        //     u(r) = u0(r) + (i k0^2 / 4) ∫∫_V χ(r') H_0^(1)(k0 |r-r'|) u(r') dr'
+        //
+        // where χ(r) = n^2(r) - 1 is the contrast referred to the background
+        // medium (n = sqrt(eps_eff/eps_outer)). Discretisation uses square
+        // pulse-basis cells with the diagonal element regularised by
+        // Richmond's equal-area-disk trick (J.H.Richmond, IEEE TAP 13(3),1965).
+        // The dense (I-K) matrix is assembled over body cells only and solved
+        // by Gaussian elimination with partial pivoting.
+        // ====================================================================
 
-        std::vector<double> fieldData(m_nX * m_nY);
-        std::vector<double> energyData(m_nX * m_nY);
-        std::vector<double> absorptionData(m_nX * m_nY);
-        std::vector<double> profileData(m_nX * m_nY);
+        const double omega = 2.0 * M_PI * m_frequency;
+        const double k0_vac = omega / C_LIGHT;
+        // Background wavenumber (vacuum if epsOuter == 1).
+        const double k0 = k0_vac * std::sqrt(m_epsOuter);
+        const std::complex<double> i_unit(0.0, 1.0);
+        const double W1_A0 = m_amplitude;
 
-        double dx = 2.0 * m_boundX / m_nX;
-        double dy = 2.0 * m_boundY / m_nY;
+        const double dx = 2.0 * m_boundX / m_nX;
+        const double dy = 2.0 * m_boundY / m_nY;
+        const double dS = dx * dy;
+        const double a_eq = std::sqrt(dS / M_PI);
+        const int N_total = m_nX * m_nY;
 
-        if (m_inputMode == Manual && m_shapeType == Circle && m_kFunction == ByShape) {
-            // --- Exact Analytical Mie Series with LUT optimization ---
-            int N_terms = std::max(50, (int)(k0 * m_radius) + 30);
-            std::vector<std::complex<double>> Bn(N_terms + 1);
-            std::vector<std::complex<double>> Cn(N_terms + 1);
+        std::vector<double> fieldData(N_total, 0.0);
+        std::vector<double> energyData(N_total, 0.0);
+        std::vector<double> absorptionData(N_total, 0.0);
+        std::vector<double> profileData(N_total, 0.0);
 
-            for (int n = 0; n <= N_terms; ++n) {
-                std::complex<double> jn_k1R = std::cyl_bessel_j(n, k1_real * m_radius);
-                std::complex<double> jn_prime_k1R = 0.5 * (std::cyl_bessel_j(n - 1, k1_real * m_radius) - std::cyl_bessel_j(n + 1, k1_real * m_radius));
-                std::complex<double> yn_k1R = std::cyl_neumann(n, k1_real * m_radius);
-                std::complex<double> yn_prime_k1R = 0.5 * (std::cyl_neumann(n - 1, k1_real * m_radius) - std::cyl_neumann(n + 1, k1_real * m_radius));
-                std::complex<double> hn_k1R = jn_k1R - i_unit * yn_k1R;
-                std::complex<double> hn_prime_k1R = jn_prime_k1R - i_unit * yn_prime_k1R;
-                std::complex<double> jn_k2R = complexBesselJ(n, k2_const * m_radius);
-                std::complex<double> jn_prime_k2R = complexBesselJPrime(n, k2_const * m_radius);
+        // ---- Step 1. Per-cell eps, sigma, contrast chi; locate body cells.
+        std::vector<double> eps_cell(N_total, m_epsOuter);
+        std::vector<double> sig_cell(N_total, 0.0);
+        std::vector<std::complex<double>> chi(N_total);
+        std::vector<int> inside_idx; inside_idx.reserve(N_total / 4);
 
-                std::complex<double> num_Bn = k2_const * jn_prime_k2R * jn_k1R - k1 * jn_k2R * jn_prime_k1R;
-                std::complex<double> den = k1 * jn_k2R * hn_prime_k1R - k2_const * jn_prime_k2R * hn_k1R;
-                Bn[n] = W1_A0 * num_Bn / den;
-                std::complex<double> num_Cn = k1 * (jn_k1R * hn_prime_k1R - jn_prime_k1R * hn_k1R);
-                Cn[n] = W1_A0 * num_Cn / den;
+        auto cellEpsSig = [&](double x, double y, double &out_eps, double &out_sig) {
+            out_eps = m_epsOuter; out_sig = 0.0;
+            if (m_inputMode == CsvPointCloud) {
+                out_eps = interpolateCloudEps(x, y);
+                out_sig = interpolateCloudSigma(x, y);
+                return;
             }
+            if (m_inputMode == CsvContour) {
+                if (isInContour(x, y)) { out_eps = m_epsInner; out_sig = m_sigma; }
+                return;
+            }
+            if (!isInShape(x, y)) return;
+            switch (m_kFunction) {
+            case ByShape:
+                out_eps = m_epsInner; out_sig = m_sigma; break;
+            case LinearGradient: {
+                double nx = (x + m_boundX) / (2.0 * m_boundX);
+                out_eps = m_epsOuter + (m_epsInner - m_epsOuter) * nx;
+                out_sig = m_sigma * nx;
+                break;
+            }
+            case GaussianSpot: {
+                double scale = (m_shapeType == Circle) ? m_radius : m_shapeWidth / 2.0;
+                double g = std::exp(-(x * x + y * y) / (scale * scale));
+                out_eps = m_epsOuter + (m_epsInner - m_epsOuter) * g;
+                out_sig = m_sigma * g;
+                break;
+            }
+            case PeriodicGrating: {
+                double v = std::sin(2.0 * M_PI * x / (m_shapeWidth / 4.0));
+                if (v > 0) { out_eps = m_epsInner; out_sig = m_sigma; }
+                break;
+            }
+            }
+        };
 
-            double max_r = std::hypot(m_boundX, m_boundY);
-            const int lut_size = 2000;
-            double dr_lut = max_r / (lut_size - 1);
-            
-            struct RadialLut {
-                std::vector<std::complex<double>> u_inner, ur_inner, u_outer, ur_outer;
-            };
-            std::vector<RadialLut> luts(N_terms + 1);
-            std::vector<std::complex<double>> pow_minus_i(N_terms + 1);
+        for (int i = 0; i < N_total; ++i) {
+            int ix = i % m_nX, iy = i / m_nX;
+            double x = -m_boundX + (ix + 0.5) * dx;
+            double y = -m_boundY + (iy + 0.5) * dy;
+            double el, sl;
+            cellEpsSig(x, y, el, sl);
+            eps_cell[i] = el; sig_cell[i] = sl;
+            std::complex<double> n2(el / m_epsOuter,
+                                    sl / (omega * EPS_0 * m_epsOuter));
+            chi[i] = n2 - 1.0;
+            profileData[i] = el;
+            if (std::abs(chi[i]) > 1e-12) inside_idx.push_back(i);
+        }
+        const int N = static_cast<int>(inside_idx.size());
 
-            #pragma omp parallel for
-            for (int n = 0; n <= N_terms; ++n) {
-                pow_minus_i[n] = std::pow(-i_unit, n);
-                luts[n].u_inner.resize(lut_size); luts[n].ur_inner.resize(lut_size);
-                luts[n].u_outer.resize(lut_size); luts[n].ur_outer.resize(lut_size);
-                for (int i = 0; i < lut_size; ++i) {
-                    double r = i * dr_lut;
-                    if (r <= m_radius + dr_lut) {
-                        std::complex<double> jn_k2r = complexBesselJ(n, k2_const * r);
-                        std::complex<double> jn_prime_k2r = complexBesselJPrime(n, k2_const * r);
-                        luts[n].u_inner[i] = Cn[n] * pow_minus_i[n] * jn_k2r;
-                        luts[n].ur_inner[i] = Cn[n] * pow_minus_i[n] * jn_prime_k2r * k2_const;
+        // ---- Memory guard. The (I − K) matrix is N×N complex doubles. For
+        // a fine grid it can blow past available RAM and trigger page-thrash
+        // (one user reported "frozen all night" with an 800×800 grid →
+        // ~250 GB matrix). Refuse early with a clear message instead.
+        constexpr double kMaxMatrixGB = 4.0;
+        const double matrixGB = double(N) * double(N)
+                                * double(sizeof(std::complex<double>))
+                                / (1024.0 * 1024.0 * 1024.0);
+        if (N > 0 && matrixGB > kMaxMatrixGB) {
+            char buf[512];
+            std::snprintf(buf, sizeof(buf),
+                "Сетка %d x %d даёт %d ячеек внутри тела; матрица VIE заняла бы "
+                "%.1f ГБ (лимит %.1f ГБ). Уменьшите nX/nY либо размер расчётной "
+                "области.",
+                m_nX, m_nY, N, matrixGB, kMaxMatrixGB);
+            throw std::runtime_error(buf);
+        }
+
+        // ---- Step 2. Incident field (plane wave from the left, e^{-i ω t}).
+        std::vector<std::complex<double>> u0_full(N_total);
+        for (int i = 0; i < N_total; ++i) {
+            int ix = i % m_nX;
+            double x = -m_boundX + (ix + 0.5) * dx;
+            u0_full[i] = W1_A0 * std::exp(i_unit * (k0 * x));
+        }
+
+        // ---- Step 3. Pre-collect coordinates / chi / u0 over body cells.
+        std::vector<double> x_in(N), y_in(N);
+        std::vector<std::complex<double>> chi_in(N), u0_in(N);
+        for (int p = 0; p < N; ++p) {
+            int g = inside_idx[p];
+            int ix = g % m_nX, iy = g / m_nX;
+            x_in[p] = -m_boundX + (ix + 0.5) * dx;
+            y_in[p] = -m_boundY + (iy + 0.5) * dy;
+            chi_in[p] = chi[g];
+            u0_in[p] = u0_full[g];
+        }
+
+        // Self-term (Richmond regularisation): replace square cell by an
+        // equal-area disk of radius a_eq and integrate H_0^(1) in polar
+        // coordinates using d/dz [z H_1^(1)(z)] = z H_0^(1)(z):
+        //   M_self = (2 π a / k0) H_1^(1)(k0 a) + 4 i / k0^2.
+        const std::complex<double> M_self =
+            std::complex<double>(2.0 * M_PI * a_eq / k0, 0.0)
+                * hankel1_real(k0 * a_eq)
+            + std::complex<double>(0.0, 4.0 / (k0 * k0));
+        const std::complex<double> coef =
+            std::complex<double>(0.0, k0 * k0 / 4.0);
+
+        // ---- Step 4. Assemble (I - K) and solve the dense system.
+        std::vector<std::complex<double>> u_in;
+        if (N > 0) {
+            std::vector<std::vector<std::complex<double>>> A(
+                N, std::vector<std::complex<double>>(N));
+            std::vector<std::complex<double>> rhs(N);
+            #pragma omp parallel for schedule(static)
+            for (int p = 0; p < N; ++p) {
+                rhs[p] = u0_in[p];
+                double xp = x_in[p], yp = y_in[p];
+                for (int q = 0; q < N; ++q) {
+                    std::complex<double> Kpq;
+                    if (p == q) {
+                        Kpq = coef * chi_in[q] * M_self;
+                    } else {
+                        double rho = std::hypot(xp - x_in[q], yp - y_in[q]);
+                        Kpq = coef * chi_in[q] * hankel0_real(k0 * rho) * dS;
                     }
-                    if (r >= m_radius - dr_lut) {
-                        std::complex<double> jn_r = std::cyl_bessel_j(n, k1_real * r);
-                        std::complex<double> hn_r = jn_r - i_unit * std::cyl_neumann(n, k1_real * r);
-                        std::complex<double> jn_pr = 0.5 * (std::cyl_bessel_j(n - 1, k1_real * r) - std::cyl_bessel_j(n + 1, k1_real * r));
-                        std::complex<double> hn_pr = jn_pr - i_unit * 0.5 * (std::cyl_neumann(n - 1, k1_real * r) - std::cyl_neumann(n + 1, k1_real * r));
-                        luts[n].u_outer[i] = pow_minus_i[n] * (W1_A0 * jn_r + Bn[n] * hn_r);
-                        luts[n].ur_outer[i] = pow_minus_i[n] * (W1_A0 * jn_pr * k1 + Bn[n] * hn_pr * k1);
-                    }
+                    A[p][q] = (p == q ? std::complex<double>(1.0, 0.0)
+                                      : std::complex<double>(0.0, 0.0))
+                              - Kpq;
                 }
             }
+            u_in = solveGaussDense(std::move(A), std::move(rhs));
+        }
 
-            #pragma omp parallel for
+        // ---- Step 5. Reconstruct the full field on every grid cell.
+        std::vector<int> inside_of(N_total, -1);
+        for (int p = 0; p < N; ++p) inside_of[inside_idx[p]] = p;
+        std::vector<std::complex<double>> u_full(N_total);
+        #pragma omp parallel for schedule(static)
+        for (int i = 0; i < N_total; ++i) {
+            int ix = i % m_nX, iy = i / m_nX;
+            double xi = -m_boundX + (ix + 0.5) * dx;
+            double yi = -m_boundY + (iy + 0.5) * dy;
+            int self_p = inside_of[i];
+            std::complex<double> sum(0.0, 0.0);
+            for (int q = 0; q < N; ++q) {
+                std::complex<double> Kiq;
+                if (q == self_p) {
+                    Kiq = coef * chi_in[q] * M_self;
+                } else {
+                    double rho = std::hypot(xi - x_in[q], yi - y_in[q]);
+                    Kiq = coef * chi_in[q] * hankel0_real(k0 * rho) * dS;
+                }
+                sum += Kiq * u_in[q];
+            }
+            u_full[i] = u0_full[i] + sum;
+        }
+
+        // ---- Step 6. Energy density and dissipation maps.
+        //   w(r) = 0.5 (|u|^2 + |∇u|^2 / |k|^2)   [normalised]
+        //   Q(r) = Im(n^2(r)) |u(r)|^2            [normalised dissipation]
+        // Gradient is computed by central differences (one-sided at borders).
+        auto idx2 = [&](int ix, int iy) { return iy * m_nX + ix; };
+        #pragma omp parallel for schedule(static)
+        for (int iy = 0; iy < m_nY; ++iy) {
+            for (int ix = 0; ix < m_nX; ++ix) {
+                int i = idx2(ix, iy);
+                int ixp = std::min(ix + 1, m_nX - 1);
+                int ixm = std::max(ix - 1, 0);
+                int iyp = std::min(iy + 1, m_nY - 1);
+                int iym = std::max(iy - 1, 0);
+                std::complex<double> ux =
+                    (u_full[idx2(ixp, iy)] - u_full[idx2(ixm, iy)])
+                    / std::complex<double>((ixp - ixm) * dx, 0.0);
+                std::complex<double> uy =
+                    (u_full[idx2(ix, iyp)] - u_full[idx2(ix, iym)])
+                    / std::complex<double>((iyp - iym) * dy, 0.0);
+                std::complex<double> n2(eps_cell[i] / m_epsOuter,
+                                        sig_cell[i] / (omega * EPS_0 * m_epsOuter));
+                double k2_mag = std::norm(n2) * k0 * k0;
+                if (k2_mag < 1e-30) k2_mag = k0 * k0;
+                double grad2 = std::norm(ux) + std::norm(uy);
+                fieldData[i] = std::abs(u_full[i]);
+                energyData[i] = 0.5 * (std::norm(u_full[i]) + grad2 / k2_mag);
+                absorptionData[i] = std::imag(n2) * std::norm(u_full[i]);
+            }
+        }
+
+        // ---- Step 7 (verification, DEBUG ONLY). Manual + Circle + ByShape:
+        // compute the analytical Mie series in parallel, write |u_VIE| - |u_Mie|
+        // into profileData (error map), and copy |u_Mie| into absorptionData
+        // when sigma == 0 so the user can directly inspect the analytical
+        // reference field. The Mie pass is expensive — skipped in release.
+#ifndef NDEBUG
+        if (m_inputMode == Manual && m_shapeType == Circle && m_kFunction == ByShape) {
+            const double k1_real = k0;
+            const std::complex<double> k1(k1_real, 0.0);
+            const std::complex<double> k2_sq(k0_vac * k0_vac * m_epsInner,
+                                             omega * MU_0 * m_sigma);
+            const std::complex<double> k2 = std::sqrt(k2_sq);
+
+            const int N_terms = std::max(50, (int)(k0 * m_radius) + 30);
+            std::vector<std::complex<double>> Bn(N_terms + 1), Cn(N_terms + 1);
+            for (int n = 0; n <= N_terms; ++n) {
+                double jn  = std::cyl_bessel_j(n, k1_real * m_radius);
+                double jnp = 0.5 * (std::cyl_bessel_j(n - 1, k1_real * m_radius)
+                                    - std::cyl_bessel_j(n + 1, k1_real * m_radius));
+                double yn  = std::cyl_neumann(n, k1_real * m_radius);
+                double ynp = 0.5 * (std::cyl_neumann(n - 1, k1_real * m_radius)
+                                    - std::cyl_neumann(n + 1, k1_real * m_radius));
+                std::complex<double> hn(jn, yn);
+                std::complex<double> hnp(jnp, ynp);
+                std::complex<double> jnk2  = complexBesselJ(n, k2 * m_radius);
+                std::complex<double> jnpk2 = complexBesselJPrime(n, k2 * m_radius);
+
+                std::complex<double> num_B = k2 * jnpk2 * jn - k1 * jnk2 * jnp;
+                std::complex<double> den   = k1 * jnk2 * hnp - k2 * jnpk2 * hn;
+                Bn[n] = W1_A0 * num_B / den;
+                std::complex<double> num_C = k1 * (jn * hnp - jnp * hn);
+                Cn[n] = W1_A0 * num_C / den;
+            }
+
+            std::vector<double> mieAbs(N_total, 0.0);
+            #pragma omp parallel for schedule(static)
             for (int iy = 0; iy < m_nY; ++iy) {
                 double y = -m_boundY + (iy + 0.5) * dy;
                 for (int ix = 0; ix < m_nX; ++ix) {
                     double x = -m_boundX + (ix + 0.5) * dx;
                     double r = std::hypot(x, y);
                     double alpha = std::atan2(y, x);
-                    std::complex<double> u(0, 0), ur(0, 0);
-                    double r_idx_f = r / dr_lut;
-                    int r_idx = std::min((int)r_idx_f, lut_size - 2);
-                    double t = r_idx_f - r_idx;
                     bool inside = (r <= m_radius);
+                    std::complex<double> u_mie(0.0, 0.0);
                     for (int n = 0; n <= N_terms; ++n) {
-                        std::complex<double> v_u = inside ? (luts[n].u_inner[r_idx]*(1-t)+luts[n].u_inner[r_idx+1]*t) : (luts[n].u_outer[r_idx]*(1-t)+luts[n].u_outer[r_idx+1]*t);
-                        std::complex<double> v_ur = inside ? (luts[n].ur_inner[r_idx]*(1-t)+luts[n].ur_inner[r_idx+1]*t) : (luts[n].ur_outer[r_idx]*(1-t)+luts[n].ur_outer[r_idx+1]*t);
-                        double factor = (n == 0) ? 1.0 : 2.0 * std::cos(n * alpha);
-                        u += v_u * factor; ur += v_ur * factor;
-                    }
-                    int idx = iy * m_nX + ix;
-                    fieldData[idx] = std::abs(u); // Temporarily store analytical field here
-                    double sigma_val = inside ? m_sigma : 0.0;
-                    absorptionData[idx] = 0.5 * sigma_val * std::norm(u) * 8.0 * k0;
-                    energyData[idx] = 0.5 * (std::norm(u) + std::norm(ur) / std::norm(inside ? k2_const : k1));
-                    profileData[idx] = inside ? m_epsInner : m_epsOuter;
-                }
-            }
-
-            // --- Also run FDTD for comparison to show the difference ---
-            double dt = 0.99 / (C_LIGHT * std::sqrt(1.0/(dx*dx) + 1.0/(dy*dy)));
-            double sim_time = 15.0 * (2.0 * m_boundX) / C_LIGHT; // Increased to 30 periods for steady state
-            int max_t = (int)std::ceil(sim_time / dt);
-            int period_steps = (int)std::ceil((2.0 * M_PI / omega) / dt);
-            std::vector<double> Ez(m_nX * m_nY, 0.0), Ez_old(m_nX * m_nY, 0.0), Ez_amp(m_nX * m_nY, 0.0);
-            std::vector<double> Hx(m_nX * m_nY, 0.0), Hy(m_nX * m_nY, 0.0);
-            std::vector<double> ca(m_nX * m_nY, 1.0), cb(m_nX * m_nY, dt / EPS_0);
-            std::vector<double> temp_sig(m_nX * m_nY, 0.0);
-            std::vector<double> temp_eps(m_nX * m_nY, 1.0);
-            #pragma omp parallel for
-            for (int i = 0; i < m_nX * m_nY; ++i) {
-                double x = -m_boundX + (i % m_nX + 0.5) * dx;
-                double y = -m_boundY + (i / m_nX + 0.5) * dy;
-                
-                // ЗАДАНИЕ НАЧАЛЬНЫХ УСЛОВИЙ ДЛЯ МАТЕРИАЛОВ (Эффективная диэлектрическая проницаемость)
-                // Для выполнения физического условия: "тангенциальная составляющая напряженности электрического поля 
-                // непрерывна на границе раздела сред" (E_z1 = E_z2), необходимо использовать арифметическое среднее 
-                // диэлектрической проницаемости в ячейке. Поскольку поле E_z в 2D задаче всегда направлено вдоль оси Z, 
-                // оно является тангенциальным к любой границе объекта в плоскости XY. 
-                // Ниже реализовано субпиксельное сглаживание, которое вычисляет точное объемное среднее (арифметическое).
-                double cur_eps = 0.0, cur_sig = 0.0;
-                int sub_n = 10;
-                for (int sy = 0; sy < sub_n; ++sy) {
-                    for (int sx = 0; sx < sub_n; ++sx) {
-                        double sub_x = x - dx/2.0 + (sx + 0.5) * dx / sub_n;
-                        double sub_y = y - dy/2.0 + (sy + 0.5) * dy / sub_n;
-                        if (isInShape(sub_x, sub_y)) {
-                            cur_eps += m_epsInner;
-                            cur_sig += m_sigma;
+                        std::complex<double> ipow = std::pow(i_unit, n);
+                        std::complex<double> term;
+                        if (inside) {
+                            std::complex<double> jr = complexBesselJ(n, k2 * r);
+                            term = Cn[n] * ipow * jr;
                         } else {
-                            cur_eps += m_epsOuter;
+                            double jnr = std::cyl_bessel_j(n, k1_real * r);
+                            double ynr = std::cyl_neumann(n, k1_real * r);
+                            std::complex<double> hnr(jnr, ynr);
+                            term = ipow * (W1_A0 * jnr + Bn[n] * hnr);
                         }
+                        double f = (n == 0) ? 1.0 : 2.0 * std::cos(n * alpha);
+                        u_mie += term * f;
                     }
-                }
-                cur_eps /= (sub_n * sub_n);
-                cur_sig /= (sub_n * sub_n);
-
-                temp_eps[i] = cur_eps;
-
-                temp_sig[i] = cur_sig;
-                ca[i] = (1.0 - cur_sig * dt / (2.0 * cur_eps * EPS_0)) / (1.0 + cur_sig * dt / (2.0 * cur_eps * EPS_0));
-                cb[i] = (dt / (cur_eps * EPS_0)) / (1.0 + cur_sig * dt / (2.0 * cur_eps * EPS_0));
-            }
-            double c_outer = C_LIGHT / std::sqrt(m_epsOuter);
-            double coeff_mur = (c_outer * dt - dx) / (c_outer * dt + dx);
-            for (int t = 0; t < max_t; ++t) {
-                #pragma omp parallel for
-                for (int iy = 0; iy < m_nY - 1; ++iy) {
-                    for (int ix = 0; ix < m_nX - 1; ++ix) {
-                        int idx = iy * m_nX + ix;
-                        Hx[idx] -= (dt / MU_0) * (Ez[idx + m_nX] - Ez[idx]) / dy;
-                        Hy[idx] += (dt / MU_0) * (Ez[idx + 1] - Ez[idx]) / dx;
-                    }
-                }
-                Ez_old = Ez;
-                double t_half = (t + 0.5) * dt;
-                #pragma omp parallel for
-                for (int iy = 1; iy < m_nY - 1; ++iy) {
-                    for (int ix = 1; ix < m_nX - 1; ++ix) {
-                        int idx = iy * m_nX + ix;
-                        double x = -m_boundX + (ix + 0.5) * dx;
-                        double phi = omega * t_half - k1_real * x;
-                        double e_inc = m_amplitude * std::cos(phi);
-                        double dt_e_inc = -m_amplitude * omega * std::sin(phi);
-                        double src = (temp_eps[idx] * EPS_0 - m_epsOuter * EPS_0) * dt_e_inc + temp_sig[idx] * e_inc;
-                        Ez[idx] = ca[idx] * Ez[idx] + cb[idx] * ((Hy[idx] - Hy[idx - 1]) / dx - (Hx[idx] - Hx[idx - m_nX]) / dy - src);
-                    }
-                }
-                for (int iy = 0; iy < m_nY; ++iy) {
-                    Ez[iy * m_nX + 0] = Ez_old[iy * m_nX + 1] + coeff_mur * (Ez[iy * m_nX + 1] - Ez_old[iy * m_nX + 0]);
-                    Ez[iy * m_nX + m_nX - 1] = Ez_old[iy * m_nX + m_nX - 2] + coeff_mur * (Ez[iy * m_nX + m_nX - 2] - Ez_old[iy * m_nX + m_nX - 1]);
-                }
-                for (int ix = 0; ix < m_nX; ++ix) {
-                    Ez[0 * m_nX + ix] = Ez_old[1 * m_nX + ix] + coeff_mur * (Ez[1 * m_nX + ix] - Ez_old[0 * m_nX + ix]);
-                    Ez[(m_nY - 1) * m_nX + ix] = Ez_old[(m_nY - 2) * m_nX + ix] + coeff_mur * (Ez[(m_nY - 2) * m_nX + ix] - Ez_old[(m_nY - 1) * m_nX + ix]);
-                }
-                if (t >= max_t - period_steps) {
-                    double t_full = (t + 1) * dt;
-                    #pragma omp parallel for
-                    for (int i = 0; i < m_nX * m_nY; ++i) {
-                        double x = -m_boundX + (i % m_nX + 0.5) * dx;
-                        double e_tot = Ez[i] + m_amplitude * std::cos(omega * t_full - k1_real * x);
-                        Ez_amp[i] = std::max(Ez_amp[i], std::abs(e_tot));
-                    }
+                    mieAbs[idx2(ix, iy)] = std::abs(u_mie);
                 }
             }
-            // Fill final arrays for Analytical comparison branch
-            #pragma omp parallel for
-            for (int i = 0; i < m_nX * m_nY; ++i) {
-                double analytical_field = fieldData[i];
-                fieldData[i] = Ez_amp[i];
-                energyData[i] = Ez_amp[i] * Ez_amp[i];
-                if (m_sigma == 0.0) {
-                    absorptionData[i] = analytical_field;
-                } else {
-                    absorptionData[i] = m_sigma * energyData[i];
+            // Verification metrics — collected over the entire simulation grid.
+            double sumAbs = 0.0, sumAbsSq = 0.0, maxAbsErr = 0.0, sumMieSq = 0.0;
+            for (int i = 0; i < N_total; ++i) {
+                double e = std::abs(mieAbs[i] - fieldData[i]);
+                profileData[i] = e;
+                sumAbs   += e;
+                sumAbsSq += e * e;
+                maxAbsErr = std::max(maxAbsErr, e);
+                sumMieSq += mieAbs[i] * mieAbs[i];
+            }
+            const double cellArea = dS;
+            m_l2Error      = std::sqrt(sumAbsSq * cellArea);
+            m_maxError     = maxAbsErr;
+            m_meanError    = sumAbs / std::max(1, N_total);
+            m_relativeError = (sumMieSq > 0.0)
+                              ? std::sqrt(sumAbsSq / sumMieSq) : 0.0;
+            m_hasErrorData = true;
+
+            // For lossless verification (sigma == 0), Q == 0 everywhere — replace
+            // the absorption pane with the analytical |u_Mie| reference.
+            if (m_sigma == 0.0) {
+                for (int i = 0; i < N_total; ++i) {
+                    absorptionData[i] = mieAbs[i];
                 }
-                profileData[i] = std::abs(analytical_field - Ez_amp[i]);
             }
         } else {
-            // --- FDTD Numerical Solver for Arbitrary K and Shapes ---
-            double dt = 0.99 / (C_LIGHT * std::sqrt(1.0/(dx*dx) + 1.0/(dy*dy)));
-            double sim_time = 8.0 * (2.0 * m_boundX) / C_LIGHT; // 16 periods is a good balance for general cases
-            int max_t = (int)std::ceil(sim_time / dt);
-            int period_steps = (int)std::ceil((2.0 * M_PI / omega) / dt);
+            m_hasErrorData = false;
+            m_l2Error = m_maxError = m_meanError = m_relativeError = 0.0;
+        }
+#else
+        m_hasErrorData = false;
+        m_l2Error = m_maxError = m_meanError = m_relativeError = 0.0;
+#endif // NDEBUG
 
-            std::vector<double> Ez(m_nX * m_nY, 0.0);
-            std::vector<double> Ez_old(m_nX * m_nY, 0.0);
-            std::vector<double> Ez_amp(m_nX * m_nY, 0.0);
-            std::vector<double> Hx(m_nX * m_nY, 0.0);
-            std::vector<double> Hy(m_nX * m_nY, 0.0);
-
-            std::vector<double> ca(m_nX * m_nY, 1.0);
-            std::vector<double> cb(m_nX * m_nY, dt / EPS_0);
-            std::vector<double> temp_sig(m_nX * m_nY, 0.0);
-            std::vector<double> temp_eps(m_nX * m_nY, 1.0);
-
-            #pragma omp parallel for
-            for (int i = 0; i < m_nX * m_nY; ++i) {
-                int ix = i % m_nX; int iy = i / m_nX;
-                double x = -m_boundX + (ix + 0.5) * dx;
-                double y = -m_boundY + (iy + 0.5) * dy;
-
-                double cur_eps = 0.0, cur_sig = 0.0;
-
-                if (m_inputMode == CsvPointCloud) {
-                    // For point cloud: direct bilinear interpolation (no subpixel averaging needed,
-                    // the data already encodes the spatial distribution)
-                    cur_eps = interpolateCloudEps(x, y);
-                    cur_sig = interpolateCloudSigma(x, y);
-                } else {
-                    // Manual or CsvContour: subpixel averaging for boundary smoothing
-                    // ЗАДАНИЕ НАЧАЛЬНЫХ УСЛОВИЙ ДЛЯ МАТЕРИАЛОВ (Эффективная диэлектрическая проницаемость)
-                    // Выполнение условия непрерывности тангенциальной составляющей напряженности электрического поля
-                    // (E_z1 = E_z2) достигается за счет вычисления арифметического среднего диэлектрической проницаемости.
-                    int sub_n = 10;
-                    for (int sy = 0; sy < sub_n; ++sy) {
-                        for (int sx = 0; sx < sub_n; ++sx) {
-                            double sub_x = x - dx/2.0 + (sx + 0.5) * dx / sub_n;
-                            double sub_y = y - dy/2.0 + (sy + 0.5) * dy / sub_n;
-
-                            double p_eps = m_epsOuter;
-                            double p_sig = 0.0;
-
-                            if (m_inputMode == CsvContour) {
-                                if (isInContour(sub_x, sub_y)) {
-                                    p_eps = m_epsInner;
-                                    p_sig = m_sigma;
-                                }
-                            } else {
-                                // Manual mode
-                                if (isInShape(sub_x, sub_y)) {
-                                    if (m_kFunction == ByShape) {
-                                        p_eps = m_epsInner; p_sig = m_sigma;
-                                    } else if (m_kFunction == LinearGradient) {
-                                        double norm_x = (sub_x + m_boundX) / (2.0 * m_boundX);
-                                        p_eps = m_epsOuter + (m_epsInner - m_epsOuter) * norm_x;
-                                        p_sig = m_sigma * norm_x;
-                                    } else if (m_kFunction == GaussianSpot) {
-                                        double scale = (m_shapeType == Circle) ? m_radius : m_shapeWidth / 2.0;
-                                        double g = std::exp(-(sub_x*sub_x + sub_y*sub_y) / (scale * scale));
-                                        p_eps = m_epsOuter + (m_epsInner - m_epsOuter) * g;
-                                        p_sig = m_sigma * g;
-                                    } else if (m_kFunction == PeriodicGrating) {
-                                        double val = std::sin(2.0 * M_PI * sub_x / (m_shapeWidth / 4.0));
-                                        if (val > 0) { p_eps = m_epsInner; p_sig = m_sigma; }
-                                    }
-                                }
-                            }
-                            cur_eps += p_eps;
-                            cur_sig += p_sig;
-                        }
-                    }
-                    cur_eps /= (sub_n * sub_n);
-                    cur_sig /= (sub_n * sub_n);
+        // ---- Step 8. Energy conservation diagnostics (skipped in quiet mode).
+        // Form factor F(theta) = sum_q chi_q u_q exp(-i k0 (cos t * x_q + sin t * y_q)) dS
+        // Optical theorem (under e^{-iωt}):  sigma_ext = k0 * Im[F(0)]
+        // Absorption:                         sigma_abs = k0 * sum_q Im(n^2_q) |u_q|^2 dS
+        // Far-field scat:                     sigma_scat = (k0^3/(8 pi)) * integral |F(theta)|^2 d theta
+        // Balance check:                      residual = |sigma_ext - sigma_scat - sigma_abs| / sigma_ext
+        if (!m_quietMode && N > 0) {
+            constexpr int N_ang = 360;
+            std::vector<std::complex<double>> Ftheta(N_ang);
+            const double dtheta = 2.0 * M_PI / N_ang;
+            #pragma omp parallel for schedule(static)
+            for (int a = 0; a < N_ang; ++a) {
+                double th = a * dtheta;
+                double cx = std::cos(th), cy = std::sin(th);
+                std::complex<double> sum(0.0, 0.0);
+                for (int q = 0; q < N; ++q) {
+                    sum += chi_in[q] * u_in[q]
+                           * std::exp(-i_unit * k0 * (cx * x_in[q] + cy * y_in[q]));
                 }
-
-                profileData[i] = cur_eps;
-                temp_eps[i] = cur_eps;
-                temp_sig[i] = cur_sig;
-                double e_val = cur_eps * EPS_0;
-                double s_val = cur_sig;
-                ca[i] = (1.0 - s_val * dt / (2.0 * e_val)) / (1.0 + s_val * dt / (2.0 * e_val));
-                cb[i] = (dt / e_val) / (1.0 + s_val * dt / (2.0 * e_val));
-                absorptionData[i] = s_val; // temporary storage for post-processing
+                Ftheta[a] = sum * dS;
             }
-
-            double c_outer = C_LIGHT / std::sqrt(m_epsOuter);
-            double coeff_mur = (c_outer * dt - dx) / (c_outer * dt + dx);
-
-            for (int t = 0; t < max_t; ++t) {
-                #pragma omp parallel for
-                for (int iy = 0; iy < m_nY - 1; ++iy) {
-                    for (int ix = 0; ix < m_nX - 1; ++ix) {
-                        int idx = iy * m_nX + ix;
-                        Hx[idx] -= (dt / MU_0) * (Ez[idx + m_nX] - Ez[idx]) / dy;
-                        Hy[idx] += (dt / MU_0) * (Ez[idx + 1] - Ez[idx]) / dx;
-                    }
-                }
-
-                Ez_old = Ez;
-                double t_half = (t + 0.5) * dt;
-                #pragma omp parallel for
-                for (int iy = 1; iy < m_nY - 1; ++iy) {
-                    for (int ix = 1; ix < m_nX - 1; ++ix) {
-                        int idx = iy * m_nX + ix;
-                        double x = -m_boundX + (ix + 0.5) * dx;
-                        double phi = omega * t_half - k1_real * x;
-                        double e_inc = m_amplitude * std::cos(phi);
-                        double dt_e_inc = -m_amplitude * omega * std::sin(phi);
-                        double src = (temp_eps[idx] * EPS_0 - m_epsOuter * EPS_0) * dt_e_inc + temp_sig[idx] * e_inc;
-                        Ez[idx] = ca[idx] * Ez[idx] + cb[idx] * ((Hy[idx] - Hy[idx - 1]) / dx - (Hx[idx] - Hx[idx - m_nX]) / dy - src);
-                    }
-                }
-
-                // ABC (Absorbing Boundary Conditions - 1st order Mur)
-                for (int iy = 0; iy < m_nY; ++iy) {
-                    Ez[iy * m_nX + 0] = Ez_old[iy * m_nX + 1] + coeff_mur * (Ez[iy * m_nX + 1] - Ez_old[iy * m_nX + 0]);
-                    Ez[iy * m_nX + m_nX - 1] = Ez_old[iy * m_nX + m_nX - 2] + coeff_mur * (Ez[iy * m_nX + m_nX - 2] - Ez_old[iy * m_nX + m_nX - 1]);
-                }
-                for (int ix = 0; ix < m_nX; ++ix) {
-                    Ez[0 * m_nX + ix] = Ez_old[1 * m_nX + ix] + coeff_mur * (Ez[1 * m_nX + ix] - Ez_old[0 * m_nX + ix]);
-                    Ez[(m_nY - 1) * m_nX + ix] = Ez_old[(m_nY - 2) * m_nX + ix] + coeff_mur * (Ez[(m_nY - 2) * m_nX + ix] - Ez_old[(m_nY - 1) * m_nX + ix]);
-                }
-
-                // Amplitude recording
-                if (t >= max_t - period_steps) {
-                    double t_full = (t + 1) * dt;
-                    #pragma omp parallel for
-                    for (int i = 0; i < m_nX * m_nY; ++i) {
-                        double x = -m_boundX + (i % m_nX + 0.5) * dx;
-                        double e_tot = Ez[i] + m_amplitude * std::cos(omega * t_full - k1_real * x);
-                        Ez_amp[i] = std::max(Ez_amp[i], std::abs(e_tot));
-                    }
-                }
+            // Optical theorem in 2D under e^{-iωt} convention:
+            //   σ_ext = (4/k0) Im[f(0)] = k0 · Im[F(0)]
+            // (after substituting f(θ) = (i k0²/4)·√(2/(πk0))·e^{-iπ/4}·F(θ)).
+            m_sigmaExt = k0 * std::imag(Ftheta[0]);
+            double scatSum = 0.0;
+            for (int a = 0; a < N_ang; ++a) scatSum += std::norm(Ftheta[a]);
+            m_sigmaScat = (k0 * k0 * k0 / (8.0 * M_PI)) * scatSum * dtheta;
+            double absSum = 0.0;
+            for (int q = 0; q < N; ++q) {
+                int g = inside_idx[q];
+                std::complex<double> n2(eps_cell[g] / m_epsOuter,
+                                        sig_cell[g] / (omega * EPS_0 * m_epsOuter));
+                absSum += std::imag(n2) * std::norm(u_in[q]);
             }
+            m_sigmaAbs = k0 * absSum * dS;
+            const double denom = std::max(std::abs(m_sigmaExt), 1e-30);
+            m_energyResidual = std::abs(m_sigmaExt - m_sigmaScat - m_sigmaAbs) / denom;
+            m_energyConserved = (m_energyResidual < 0.05);
+        } else if (!m_quietMode) {
+            m_sigmaExt = m_sigmaScat = m_sigmaAbs = 0.0;
+            m_energyResidual = 0.0;
+            m_energyConserved = true;
+        }
 
-            #pragma omp parallel for
-            for (int i = 0; i < m_nX * m_nY; ++i) {
-                fieldData[i] = Ez_amp[i];
-                energyData[i] = 0.5 * EPS_0 * profileData[i] * Ez_amp[i] * Ez_amp[i];
-                absorptionData[i] = 0.5 * absorptionData[i] * Ez_amp[i] * Ez_amp[i];
-            }
+        if (m_quietMode) {
+            // Skip image generation, min/max scanning and the resultsComputed
+            // signal — caller (convergence loop) will trigger one final
+            // ordinary calculate() to refresh the UI.
+            m_isCalculating = false;
+            return;
         }
 
         // --- Common Min/Max and Image Generation ---
@@ -868,4 +974,68 @@ void TwoDimensionalDiffractionSolver::calculate()
         emit resultsComputed();
     } catch (const std::exception &e) { emit calculationError(QString::fromStdString(e.what())); }
     m_isCalculating = false; emit isCalculatingChanged();
+}
+
+// Convergence study (debug only): for several grid sizes from n_min to n_max,
+// run the VIE + analytical Mie pair and return [(n, L2_error), ...]. Restores
+// the original grid size on exit.
+QVariantList TwoDimensionalDiffractionSolver::computeConvergenceData(int n_min, int n_max, int n_points)
+{
+    QVariantList result;
+#ifdef NDEBUG
+    Q_UNUSED(n_min); Q_UNUSED(n_max); Q_UNUSED(n_points);
+    return result;
+#else
+    if (n_points < 2 || n_min < 8 || n_max <= n_min) return result;
+
+    const int savedNX = m_nX;
+    const int savedNY = m_nY;
+    const bool savedHasErr = m_hasErrorData;
+    const double savedL2 = m_l2Error;
+
+    // Enable quiet mode — calculate() will skip image generation, energy
+    // balance and the resultsComputed signal during the loop. This typically
+    // gives a 1.5–3× speedup per iteration.
+    m_quietMode = true;
+
+    int skipped = 0;
+
+    // Logarithmic spacing
+    const double lo = std::log(static_cast<double>(n_min));
+    const double hi = std::log(static_cast<double>(n_max));
+    for (int p = 0; p < n_points; ++p) {
+        double t = (n_points > 1) ? double(p) / (n_points - 1) : 0.0;
+        int n = static_cast<int>(std::round(std::exp(lo + t * (hi - lo))));
+        n = std::max(8, n);
+        m_nX = m_nY = n;
+        calculate();             // may emit calculationError on memory overflow
+        if (m_hasErrorData) {
+            QVariantMap pt;
+            pt["n"] = n;
+            pt["error"] = m_l2Error;
+            pt["maxError"] = m_maxError;
+            pt["relative"] = m_relativeError;
+            result.append(pt);
+        } else {
+            ++skipped;           // memory cap hit or geometry mismatch
+        }
+    }
+
+    if (skipped > 0) {
+        QVariantMap meta;
+        meta["__meta__"] = true;
+        meta["attempted"] = n_points;
+        meta["skipped"] = skipped;
+        result.append(meta);
+    }
+
+    // Restore previous state and trigger one last full redraw at the user's grid.
+    m_quietMode = false;
+    m_nX = savedNX;
+    m_nY = savedNY;
+    m_hasErrorData = savedHasErr;
+    m_l2Error = savedL2;
+    calculate();
+    return result;
+#endif
 }

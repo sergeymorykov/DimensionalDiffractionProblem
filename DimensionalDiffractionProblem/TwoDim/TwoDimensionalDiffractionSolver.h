@@ -48,6 +48,21 @@ class TwoDimensionalDiffractionSolver : public QObject
     Q_PROPERTY(QString profileTitle READ profileTitle NOTIFY resultsComputed)
     Q_PROPERTY(QString absorptionTitle READ absorptionTitle NOTIFY resultsComputed)
 
+    // Energy conservation diagnostics (always computed).
+    Q_PROPERTY(double sigmaExt READ sigmaExt NOTIFY resultsComputed)
+    Q_PROPERTY(double sigmaScat READ sigmaScat NOTIFY resultsComputed)
+    Q_PROPERTY(double sigmaAbs READ sigmaAbs NOTIFY resultsComputed)
+    Q_PROPERTY(double energyResidual READ energyResidual NOTIFY resultsComputed)
+    Q_PROPERTY(bool energyConserved READ energyConserved NOTIFY resultsComputed)
+
+    // Mie-vs-VIE error metrics (only meaningful in debug build & verification mode).
+    Q_PROPERTY(double l2Error READ l2Error NOTIFY resultsComputed)
+    Q_PROPERTY(double maxError READ maxError NOTIFY resultsComputed)
+    Q_PROPERTY(double meanError READ meanError NOTIFY resultsComputed)
+    Q_PROPERTY(double relativeError READ relativeError NOTIFY resultsComputed)
+    Q_PROPERTY(bool hasErrorData READ hasErrorData NOTIFY resultsComputed)
+    Q_PROPERTY(bool isDebugBuild READ isDebugBuild CONSTANT)
+
     Q_PROPERTY(int inputMode READ inputMode WRITE setInputMode NOTIFY inputModeChanged)
     Q_PROPERTY(QString csvFileName READ csvFileName NOTIFY csvDataLoaded)
 
@@ -116,9 +131,24 @@ public:
     void setInputMode(int mode);
     QString csvFileName() const;
 
+    double sigmaExt() const;
+    double sigmaScat() const;
+    double sigmaAbs() const;
+    double energyResidual() const;
+    bool energyConserved() const;
+    double l2Error() const;
+    double maxError() const;
+    double meanError() const;
+    double relativeError() const;
+    bool hasErrorData() const;
+    bool isDebugBuild() const;
+
     Q_INVOKABLE bool loadCsvContour(const QString &fileUrl);
     Q_INVOKABLE bool loadCsvPointCloud(const QString &fileUrl);
     Q_INVOKABLE void clearCsvData();
+    // Convergence study (debug only): runs the VIE+Mie pair for n_points grid
+    // sizes spread between n_min and n_max and returns a list of [{n,error},...].
+    Q_INVOKABLE QVariantList computeConvergenceData(int n_min, int n_max, int n_points);
 
 public slots:
     void calculate();
@@ -158,6 +188,24 @@ private:
     double m_minEnergy, m_maxEnergy;
     double m_minAbsorption, m_maxAbsorption;
     double m_minProfile, m_maxProfile;
+
+    // Quiet mode: when true, calculate() skips image generation, energy
+    // conservation evaluation and the final emit. Used by the convergence
+    // study to speed up repeated solves by several times.
+    bool m_quietMode = false;
+
+    // Energy conservation diagnostics
+    double m_sigmaExt = 0.0;
+    double m_sigmaScat = 0.0;
+    double m_sigmaAbs = 0.0;
+    double m_energyResidual = 0.0;
+    bool   m_energyConserved = true;
+    // Verification metrics (Mie vs VIE)
+    double m_l2Error = 0.0;
+    double m_maxError = 0.0;
+    double m_meanError = 0.0;
+    double m_relativeError = 0.0;
+    bool   m_hasErrorData = false;
 
     ShapeType m_shapeType;
     KFunctionType m_kFunction;

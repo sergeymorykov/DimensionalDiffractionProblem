@@ -37,6 +37,16 @@ ApplicationWindow {
         }
     }
 
+    ErrorMetricsDialog {
+        id: errorDialog
+        solver: solver
+    }
+
+    ConvergencePlotDialog {
+        id: convergenceDialog
+        solver: solver
+    }
+
     header: ToolBar {
         RowLayout {
             anchors.fill: parent
@@ -82,7 +92,45 @@ ApplicationWindow {
                 enabled: !solver.isCalculating
             }
 
+            ToolSeparator { visible: solver.isDebugBuild }
+
+            ToolButton {
+                text: "Метрики погрешности"
+                visible: solver.isDebugBuild
+                enabled: !solver.isCalculating && hasCalculated
+                onClicked: errorDialog.show()
+            }
+
+            ToolButton {
+                text: "График сходимости"
+                visible: solver.isDebugBuild
+                enabled: !solver.isCalculating
+                onClicked: convergenceDialog.show()
+            }
+
             Item { Layout.fillWidth: true }
+
+            // ── Индикатор закона сохранения энергии ──
+            Label {
+                id: energyLabel
+                visible: hasCalculated && !solver.isCalculating
+                text: solver.energyConserved
+                      ? "✓ Энергия сохраняется (невязка " + (solver.energyResidual * 100).toFixed(2) + "%)"
+                      : "✗ Нарушение закона сохранения (невязка " + (solver.energyResidual * 100).toFixed(2) + "%)"
+                color: solver.energyConserved ? "#2e7d32" : "#d32f2f"
+                font.bold: true
+                Layout.rightMargin: 10
+
+                HoverHandler { id: energyHover }
+                ToolTip.visible: energyHover.hovered
+                ToolTip.delay: 400
+                ToolTip.text: "σ_ext  = " + solver.sigmaExt.toExponential(3) + "\n" +
+                              "σ_scat = " + solver.sigmaScat.toExponential(3) + "\n" +
+                              "σ_abs  = " + solver.sigmaAbs.toExponential(3) + "\n" +
+                              "|σ_ext − σ_scat − σ_abs| / σ_ext = " +
+                              solver.energyResidual.toExponential(3)
+            }
+
             Label {
                 text: solver.isCalculating ? "Вычисление..." : "Готово"
                 Layout.rightMargin: 10
